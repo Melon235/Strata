@@ -63,6 +63,7 @@ from atlasrag.services.sync.models import ServingSafety
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from pymilvus import MilvusClient
 from redis.asyncio import Redis
 
@@ -904,7 +905,7 @@ async def test_recovery_rejects_granted_unpublished_document_without_current(
         UPDATE documents SET acl_principals=%s WHERE document_id=%s
         RETURNING current_revision_id, acl_principals
         """,
-        (["alice"], d),
+        (Jsonb(["alice"]), d),
     )
     assert row == [{"current_revision_id": None, "acl_principals": ["alice"]}]
     generation = await env.generation()

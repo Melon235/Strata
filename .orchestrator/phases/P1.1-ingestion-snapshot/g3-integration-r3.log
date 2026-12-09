@@ -1,0 +1,96 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 10 items
+
+tests/test_ingest_integration.py::test_g3_1_empty_database_native_coexistence_verification_and_repair PASSED [ 10%]
+tests/test_ingest_integration.py::test_verify_rejects_deleted_document_with_published_observation PASSED [ 20%]
+tests/test_ingest_integration.py::test_g3_2_exact_replay_has_no_embedding_index_writes_or_new_generation PASSED [ 30%]
+tests/test_ingest_integration.py::test_g3_3_successor_closure_overlap_and_relational_constraints PASSED [ 40%]
+tests/test_ingest_integration.py::test_conflicting_physical_versions_serialize_by_logical_kep PASSED [ 50%]
+tests/test_ingest_integration.py::test_g3_4_disjoint_observations_vector_fidelity_and_concurrent_envelope PASSED [ 60%]
+tests/test_ingest_integration.py::test_recovery_rejects_granted_unpublished_document_without_current FAILED [ 70%]
+tests/test_ingest_integration.py::test_g3_5_recovery_after_parsed_vendor_publish_partial_upsert_and_nonready PASSED [ 80%]
+tests/test_ingest_integration.py::test_g3_6_acl_fixed_domain_and_real_revocation_watermark PASSED [ 90%]
+tests/test_ingest_integration.py::test_g3_7_real_dense_and_bm25_filter_json_and_pg_exact_pairs PASSED [100%]
+
+=================================== FAILURES ===================================
+______ test_recovery_rejects_granted_unpublished_document_without_current ______
+
+env = <test_ingest_integration.Environment object at 0x774969c13050>
+frozen = (FrozenSnapshotManifest(schema_version=1, snapshot_id='m1-3dec25b3d2f6', source_repo='kubernetes/enhancements', doc_co...structure preemption with\napplication failures.')))), excluded_line_ranges=((27, 30), (31, 36), (37, 40), (48, 50)))))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7749741fb090>
+
+    async def test_recovery_rejects_granted_unpublished_document_without_current(
+        env, frozen, monkeypatch
+    ):
+        snapshot = variation(env, frozen, "unpublished-grants", start=10, stop=20)
+        pending = env.adapter.observation(snapshot[0], snapshot[1][0])
+        d = pending.physical_document_id
+        persist = DocumentBuildServices.persist_parsed
+    
+        async def stop_after_parse(self, document):
+            await persist(self, document)
+            raise Interrupted("durable PARSED")
+    
+        with monkeypatch.context() as patch:
+            patch.setattr(DocumentBuildServices, "persist_parsed", stop_after_parse)
+            with pytest.raises(Interrupted, match="PARSED"):
+                await env.admit(snapshot)
+    
+>       row = await env.sql(
+            """
+            UPDATE documents SET acl_principals=%s WHERE document_id=%s
+            RETURNING current_revision_id, acl_principals
+            """,
+            (["alice"], d),
+        )
+
+tests/test_ingest_integration.py:902: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_ingest_integration.py:171: in sql
+    return await (await conn.execute(query, args)).fetchall()
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <psycopg.AsyncConnection [BAD] at 0x774a88461310>
+query = '\n        UPDATE documents SET acl_principals=%s WHERE document_id=%s\n        RETURNING current_revision_id, acl_principals\n        '
+params = (['alice'], 'doc_e0b05304bbcdf7c3b8449ede33f68d41ce93fe06bcee64b9d915f72c5a5f73a5')
+
+    async def execute(
+        self,
+        query: Query,
+        params: Params | None = None,
+        *,
+        prepare: bool | None = None,
+        binary: bool = False,
+    ) -> AsyncCursor[Row]:
+        """Execute a query and return a cursor to read its results."""
+        try:
+            cur = self.cursor()
+            if binary:
+                cur.format = BINARY
+    
+            if isinstance(query, Template):
+                if params is not None:
+                    raise TypeError(
+                        "'execute()' with string template query"
+                        " doesn't support parameters"
+                    )
+                return await cur.execute(query, prepare=prepare)
+            else:
+                return await cur.execute(query, params, prepare=prepare)
+    
+        except e._NO_TRACEBACK as ex:
+>           raise ex.with_traceback(None)
+E           psycopg.errors.InvalidTextRepresentation: invalid input syntax for type json
+E           DETAIL:  Token "alice" is invalid.
+E           CONTEXT:  JSON data, line 1: {alice...
+E           unnamed portal parameter $1 = '...'
+
+.venv/lib/python3.11/site-packages/psycopg/connection_async.py:333: InvalidTextRepresentation
+=================== 1 failed, 9 passed in 725.08s (0:12:05) ====================
