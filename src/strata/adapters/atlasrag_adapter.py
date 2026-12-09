@@ -5,19 +5,31 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import aclosing, asynccontextmanager
+import re
+from collections import deque
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import time
+from typing import Literal, cast
 
 from atlasrag.application.document_build import DocumentBuildRunner
 from atlasrag.application.index_sync import DocumentRecoveryRunner
 from atlasrag.config.fingerprint import pipeline_fingerprint
 from atlasrag.config.models import RuntimeConfig
 from atlasrag.domain.base import validate_domain_id
-from atlasrag.domain.errors import CanonicalDataError
+from atlasrag.domain.enums import (
+    CandidateOrdering,
+    EvidenceType,
+    RetrievalBranch,
+    RetrievalBranchStatus,
+    RetrievalChunkType,
+)
+from atlasrag.domain.errors import CanonicalDataError, DependencyUnavailableError
+from atlasrag.domain.evidence import EvidenceRef
 from atlasrag.domain.indexing.models import StrataMetadataProjection
 from atlasrag.domain.ingestion.chunks import ChunkType
 from atlasrag.domain.ingestion.source import (
@@ -30,9 +42,17 @@ from atlasrag.domain.mcp import (
     EffectiveAuthorizationScope,
     McpReasonCode,
     McpScopeDeniedError,
+    PrincipalContext,
+)
+from atlasrag.domain.requests import StrataScopeFilter
+from atlasrag.domain.retrieval import (
+    CandidateScores,
+    RetrievalBranchResult,
+    RetrievalCandidate,
 )
 from atlasrag.graphs.indexing.contracts import BuildRequest
-from atlasrag.mcp.revalidation import McpEpochUnavailableError
+from atlasrag.mcp.auth import McpAuthenticationError
+from atlasrag.mcp.revalidation import McpEpochRevokedError, McpEpochUnavailableError
 from atlasrag.providers.embedding.base import EmbeddingProvider
 from atlasrag.providers.index.milvus import MilvusIndexProvider
 from atlasrag.providers.index.projection import MilvusRevisionProjection
@@ -41,6 +61,7 @@ from atlasrag.providers.parsing.docling import DoclingParser
 from atlasrag.providers.parsing.mineru import MinerUParser
 from atlasrag.providers.parsing.routing import ParserRouter
 from atlasrag.providers.parsing.text import TextParser
+from atlasrag.providers.reranker.base import RerankerProvider
 from atlasrag.repositories.postgres.documents import DocumentRepository
 from atlasrag.repositories.postgres.domain_security import DomainSecurityRepository
 from atlasrag.repositories.postgres.locks import PostgresAdvisoryLockManager
@@ -54,9 +75,17 @@ from atlasrag.services.ingestion.mapping import (
     map_chunks_from_stored,
     map_current_document_from_stored,
 )
+from atlasrag.services.local_evidence.fusion import fuse
+from atlasrag.services.local_evidence.parent_context import ParentContextService
+from atlasrag.services.local_evidence.ports import QueryEmbeddingProvider
+from atlasrag.services.local_evidence.profile import LocalEvidenceProfile
+from atlasrag.services.local_evidence.reranking import RerankerService
+from atlasrag.services.local_evidence.retrieval import BM25Retriever, DenseRetriever
 from atlasrag.services.local_evidence.scope import (
     PublishedRevisionSet,
     PublishedRevisionSnapshotService,
+    RetrievalFilterCompiler,
+    RetrievalScopeBuilder,
 )
 from atlasrag.services.sync.current_repair import (
     CurrentIndexRepairService,
@@ -79,6 +108,8 @@ from psycopg import AsyncConnection
 from psycopg.rows import DictRow, dict_row
 from pydantic import TypeAdapter
 
+from strata.auth import ReadContext, StrataAuthenticator
+from strata.config import TargetSnapshotContext
 from strata.ingestion.kep_parser import (
     CHUNKER_VERSION,
     PARSER_VERSION,
@@ -91,14 +122,29 @@ from strata.models import (
     KEP_CLASSIFICATION,
     KEP_DOMAIN,
     OPEN_ENDED_TS,
+    EvidenceItem,
+    FetchParentsResult,
     FrozenObservation,
     FrozenSnapshotManifest,
     IngestDocReport,
     KepId,
+    ObservationDependency,
+    ParentRef,
     ParsedKepDocument,
+    ProbeMetadataRecord,
     PublishedObservation,
+    RankedParentEvidence,
+    RecallReason,
+    RelatedExpansionResult,
+    ScoredChild,
+    SearchChildrenResult,
+    SectionRole,
     Timestamp,
+    find_referenced_kep_ids,
+    is_active_kep,
+    unique_dependencies,
 )
+from strata.pipeline.budget import select_parent_refs
 
 ProvenanceRow = tuple[str, str | None, str, str, str, str, int, int]
 
@@ -329,6 +375,202 @@ class AuthorizedObservations:
     observations: Mapping[tuple[str, str], PublishedObservation]
     epochs: Mapping[str, int]
 
+    @property
+    def by_doc_id(self) -> dict[str, PublishedObservation]:
+        return {
+            observation.doc_id: observation
+            for observation in self.observations.values()
+        }
+
+    def require(
+        self, document_id: str, revision_id: str, observation_id: str
+    ) -> PublishedObservation:
+        observation = self.observations.get((document_id, revision_id))
+        if observation is None or observation.observation_id != observation_id:
+            raise McpEpochRevokedError
+        return observation
+
+
+def _reference_check(
+    text: str,
+    source: PublishedObservation,
+    authorized: Mapping[str, PublishedObservation],
+) -> tuple[bool, tuple[ObservationDependency, ...]]:
+    raw_relations = {*source.see_also, *source.supersedes, *source.superseded_by}
+    references = find_referenced_kep_ids(text, raw_relations)
+    if references.difference(authorized):
+        return False, (ObservationDependency.from_observation(source),)
+    return True, tuple(
+        ObservationDependency.from_observation(authorized[doc_id])
+        for doc_id in sorted(references)
+    )
+
+
+def _branch(
+    branch: RetrievalBranch, candidates: tuple[RetrievalCandidate, ...]
+) -> RetrievalBranchResult:
+    return RetrievalBranchResult(
+        branch=branch,
+        status=RetrievalBranchStatus.OK if candidates else RetrievalBranchStatus.EMPTY,
+        candidates=candidates,
+    )
+
+
+def _check_candidate_identity(
+    left: RetrievalCandidate, right: RetrievalCandidate
+) -> None:
+    if left.model_dump(exclude={"scores"}) != right.model_dump(exclude={"scores"}):
+        raise CanonicalDataError
+
+
+def _merge_dense_queries(
+    branches: Sequence[RetrievalBranchResult], *, rrf_k: int
+) -> RetrievalBranchResult:
+    scores: dict[str, float] = {}
+    best: dict[str, tuple[int, RetrievalCandidate]] = {}
+    for branch in branches:
+        for rank, candidate in enumerate(branch.candidates, start=1):
+            key = candidate.chunk_id
+            scores[key] = scores.get(key, 0) + 1 / (rrf_k + rank)
+            previous = best.get(key)
+            if previous is not None:
+                _check_candidate_identity(previous[1], candidate)
+            if previous is None or rank < previous[0]:
+                best[key] = (rank, candidate)
+    ordered = sorted(best, key=lambda key: (-scores[key], best[key][0], key))
+    return _branch(RetrievalBranch.DENSE, tuple(best[key][1] for key in ordered))
+
+
+async def _literal_symbol_candidates(
+    conn: AsyncConnection[DictRow],
+    *,
+    published: PublishedRevisionSet,
+    symbols: Sequence[str],
+    roles: Sequence[SectionRole],
+    limit: int,
+) -> tuple[RetrievalCandidate, ...]:
+    if not symbols:
+        return ()
+    rows = await (
+        await conn.execute(
+            """
+            SELECT c.chunk_id, c.document_id, c.revision_id, c.parent_id, c.content
+            FROM chunks AS c
+            JOIN strata_chunk_provenance AS p
+              ON (c.document_id, c.revision_id, c.chunk_id) =
+                 (p.physical_document_id, p.physical_revision_id, p.chunk_id)
+            WHERE (c.document_id, c.revision_id) IN (
+                SELECT * FROM unnest(%s::text[], %s::text[])
+            ) AND c.chunk_type='TEXT_CHILD' AND p.chunk_type='child'
+              AND p.section_role=ANY(%s)
+            """,
+            (
+                [doc_id for doc_id, _ in published.pairs],
+                [rev_id for _, rev_id in published.pairs],
+                list(roles),
+            ),
+        )
+    ).fetchall()
+    patterns = tuple(
+        re.compile(rf"(?<!\w){re.escape(symbol)}(?!\w)")
+        for symbol in dict.fromkeys(symbols)
+    )
+    ranked: list[tuple[int, int, str, DictRow]] = []
+    for row in rows:
+        hits = [
+            sum(1 for _ in pattern.finditer(row["content"])) for pattern in patterns
+        ]
+        total = sum(hits)
+        if total:
+            ranked.append(
+                (-sum(count > 0 for count in hits), -total, row["chunk_id"], row)
+            )
+    ranked.sort(key=lambda hit: hit[:3])
+    return tuple(
+        RetrievalCandidate(
+            chunk_id=row["chunk_id"],
+            document_id=row["document_id"],
+            revision_id=row["revision_id"],
+            parent_id=row["parent_id"],
+            chunk_type=RetrievalChunkType.TEXT_CHILD,
+            retrieval_text=row["content"],
+            scores=CandidateScores(),
+        )
+        for _, _, _, row in ranked[:limit]
+    )
+
+
+def _merge_lexical(
+    exact: tuple[RetrievalCandidate, ...], bm25: RetrievalBranchResult
+) -> RetrievalBranchResult:
+    merged = {candidate.chunk_id: candidate for candidate in exact}
+    for candidate in bm25.candidates:
+        existing = merged.get(candidate.chunk_id)
+        if existing is not None:
+            _check_candidate_identity(existing, candidate)
+        merged[candidate.chunk_id] = candidate
+    return _branch(RetrievalBranch.BM25, tuple(merged.values()))
+
+
+async def _read_chunk_provenance(
+    conn: AsyncConnection[DictRow], chunk_ids: Sequence[str]
+) -> dict[str, DictRow]:
+    rows = await (
+        await conn.execute(
+            """
+            SELECT p.*, c.content, c.chunk_type AS canonical_type, c.parent_id AS canonical_parent
+            FROM strata_chunk_provenance AS p
+            JOIN chunks AS c ON (c.document_id, c.revision_id, c.chunk_id) =
+                                (p.physical_document_id, p.physical_revision_id, p.chunk_id)
+            WHERE p.chunk_id=ANY(%s)
+            """,
+            (list(chunk_ids),),
+        )
+    ).fetchall()
+    by_id = {row["chunk_id"]: row for row in rows}
+    if len(by_id) != len(rows) or by_id.keys() != set(chunk_ids):
+        raise CanonicalDataError
+    return by_id
+
+
+def _active_observation(observation: PublishedObservation, target_version: str) -> bool:
+    return is_active_kep(
+        kep_status=observation.kep_status,
+        latest_milestone=observation.latest_milestone,
+        target_version=target_version,
+        is_superseded=bool(observation.superseded_by),
+    )
+
+
+def _related_observations(
+    source: PublishedObservation,
+    authorized: Mapping[str, PublishedObservation],
+    *,
+    relation: Literal["see_also", "superseded_by"],
+    target_version: str,
+    active_only: bool,
+) -> tuple[set[str], list[ObservationDependency]]:
+    dependencies = [ObservationDependency.from_observation(source)]
+    targets: set[str] = set()
+    visited = {source.doc_id}
+    edges = source.see_also if relation == "see_also" else source.superseded_by
+    pending = deque((doc_id, 1) for doc_id in edges)
+    while pending:
+        doc_id, depth = pending.popleft()
+        if doc_id in visited or doc_id not in authorized:
+            continue
+        visited.add(doc_id)
+        observation = authorized[doc_id]
+        dependencies.append(ObservationDependency.from_observation(observation))
+        if relation == "superseded_by" and observation.superseded_by:
+            if depth < 5:
+                pending.extend(
+                    (successor, depth + 1) for successor in observation.superseded_by
+                )
+        elif not active_only or _active_observation(observation, target_version):
+            targets.add(doc_id)
+    return targets, dependencies
+
 
 class AtlasRagAdapter:
     def __init__(
@@ -340,12 +582,20 @@ class AtlasRagAdapter:
         embedding: EmbeddingProvider,
         runtime: RuntimeConfig,
         materialized_root: Path,
+        reranker: RerankerProvider | None = None,
+        evidence_profile: LocalEvidenceProfile | None = None,
+        parent_context: ParentContextService | None = None,
+        clock: Callable[[], float] = time,
     ) -> None:
         self._dsn = postgres_dsn
         self.pool = pool
         self.index = index
         self.embedding = embedding
         self.materialized_root = materialized_root.resolve()
+        self._reranker = reranker
+        self._evidence_profile = evidence_profile or LocalEvidenceProfile()
+        self._parent_context = parent_context or ParentContextService(self._uow)
+        self._clock = clock
         self.runtime = RuntimeConfig.model_validate(runtime)
         part_i = self.runtime.part_i
         if (
@@ -712,24 +962,63 @@ class AtlasRagAdapter:
         """Use current grants to preselect exact, previously published PG intervals."""
         scope = EffectiveAuthorizationScope.model_validate(scope)
         ts = _TIMESTAMP.validate_python(target_commit_ts)
+        async with _transaction(self.pool) as conn:
+            authorized, _ = await self._read_security_and_authorized(
+                conn,
+                scope,
+                issued_at=issued_at,
+                expires_at=None,
+                target_commit_ts=ts,
+                lock_security=True,
+                clock=self._clock,
+            )
+        return authorized
+
+    @staticmethod
+    async def _read_security_and_authorized(
+        conn: AsyncConnection[DictRow],
+        scope: EffectiveAuthorizationScope,
+        *,
+        issued_at: int,
+        expires_at: int | None,
+        target_commit_ts: int,
+        lock_security: bool,
+        expected_epochs: Mapping[str, int] | None = None,
+        expected_generation: int | None = None,
+        clock: Callable[[], float],
+    ) -> tuple[AuthorizedObservations, int]:
+        states = await DomainSecurityRepository(conn).get_states(
+            scope.effective_domains, for_share=lock_security
+        )
+        state_row = await (
+            await conn.execute(
+                "SELECT generation FROM strata_corpus_state WHERE id=1 FOR SHARE"
+                if lock_security
+                else "SELECT generation FROM strata_corpus_state WHERE id=1"
+            )
+        ).fetchone()
+        now = clock()
+        if expires_at is not None and not now < expires_at:
+            raise McpAuthenticationError("Bearer token has expired.")
+        epochs = {state.domain_id: state.domain_epoch for state in states}
+        if epochs.keys() != set(scope.effective_domains) or state_row is None:
+            raise McpEpochUnavailableError
         if type(issued_at) is not int or issued_at <= 0:
             raise McpScopeDeniedError(
                 McpReasonCode.AUTHORIZATION_DENIED, "Invalid issue time."
             )
-        async with _transaction(self.pool) as conn:
-            states = await DomainSecurityRepository(conn).get_states(
-                scope.effective_domains, for_share=True
+        if any(issued_at <= state.min_token_iat for state in states):
+            raise McpScopeDeniedError(
+                McpReasonCode.AUTHORIZATION_DENIED, "Token grants require renewal."
             )
-            epochs = {state.domain_id: state.domain_epoch for state in states}
-            if epochs.keys() != set(scope.effective_domains):
-                raise McpEpochUnavailableError
-            if any(issued_at <= state.min_token_iat for state in states):
-                raise McpScopeDeniedError(
-                    McpReasonCode.AUTHORIZATION_DENIED, "Token grants require renewal."
-                )
-            rows = await (
-                await conn.execute(
-                    """
+        generation = state_row["generation"]
+        if (expected_epochs is not None and expected_epochs != epochs) or (
+            expected_generation is not None and expected_generation != generation
+        ):
+            raise McpEpochRevokedError
+        rows = await (
+            await conn.execute(
+                """
                 SELECT o.* FROM strata_observations AS o
                 JOIN strata_kep_acl AS acl ON o.doc_id=acl.doc_id
                 JOIN strata_content_versions AS v
@@ -739,19 +1028,19 @@ class AtlasRagAdapter:
                   AND acl.domain_id=ANY(%s) AND acl.classification_rank<=%s
                   AND acl.acl_principals && %s::text[]
                 """,
-                    (
-                        ts,
-                        ts,
-                        list(scope.effective_domains),
-                        scope.classification_ceiling.classification_rank(),
-                        list(scope.acl_principals),
-                    ),
-                )
-            ).fetchall()
-            docs = await DocumentRepository(conn).list_published_in_domains(
-                scope.effective_domains,
-                sorted({row["physical_document_id"] for row in rows}),
+                (
+                    target_commit_ts,
+                    target_commit_ts,
+                    list(scope.effective_domains),
+                    scope.classification_ceiling.classification_rank(),
+                    list(scope.acl_principals),
+                ),
             )
+        ).fetchall()
+        docs = await DocumentRepository(conn).list_published_in_domains(
+            scope.effective_domains,
+            sorted({row["physical_document_id"] for row in rows}),
+        )
         observations = {
             (
                 row["physical_document_id"],
@@ -776,6 +1065,422 @@ class AtlasRagAdapter:
         )
         return AuthorizedObservations(
             published, {key: observations[key] for key in published.pairs}, epochs
+        ), generation
+
+    async def open_read_context(
+        self,
+        principal: PrincipalContext,
+        scope: EffectiveAuthorizationScope,
+        target: TargetSnapshotContext,
+    ) -> ReadContext:
+        if scope != StrataAuthenticator.resolve_scope(principal):
+            raise McpScopeDeniedError(
+                McpReasonCode.AUTHORIZATION_DENIED, "Authorization denied."
+            )
+        async with _transaction(self.pool) as conn:
+            authorized, generation = await self._read_security_and_authorized(
+                conn,
+                scope,
+                issued_at=principal.issued_at_epoch_seconds,
+                expires_at=principal.expires_at_epoch_seconds,
+                target_commit_ts=target.commit_ts,
+                lock_security=True,
+                clock=self._clock,
+            )
+        return ReadContext(
+            principal=principal,
+            scope=scope,
+            target=target,
+            epochs=tuple(sorted(authorized.epochs.items())),
+            corpus_generation=generation,
+        )
+
+    @asynccontextmanager
+    async def _read_gate(
+        self, ctx: ReadContext, *, dependencies: Sequence[ObservationDependency] = ()
+    ) -> AsyncIterator[tuple[AsyncConnection[DictRow], AuthorizedObservations]]:
+        async with _transaction(self.pool) as conn:
+            authorized, _ = await self._read_security_and_authorized(
+                conn,
+                ctx.scope,
+                issued_at=ctx.principal.issued_at_epoch_seconds,
+                expires_at=ctx.principal.expires_at_epoch_seconds,
+                target_commit_ts=ctx.target.commit_ts,
+                lock_security=True,
+                expected_epochs=ctx.epochs_map,
+                expected_generation=ctx.corpus_generation,
+                clock=self._clock,
+            )
+            for dep in dependencies:
+                observation = authorized.require(
+                    dep.physical_document_id,
+                    dep.physical_revision_id,
+                    dep.observation_id,
+                )
+                if observation.doc_id != dep.doc_id:
+                    raise McpEpochRevokedError
+            yield conn, authorized
+
+    @asynccontextmanager
+    async def hold_verifier_gate(
+        self, ctx: ReadContext, *, dependencies: Sequence[ObservationDependency]
+    ) -> AsyncIterator[None]:
+        async with self._read_gate(ctx, dependencies=dependencies):
+            yield
+
+    async def revalidate_before_publication(
+        self,
+        ctx: ReadContext,
+        *,
+        dependencies: Sequence[ObservationDependency],
+        publication: AsyncExitStack | None = None,
+    ) -> None:
+        gate = self._read_gate(ctx, dependencies=dependencies)
+        if publication is None:
+            async with gate:
+                return
+        await publication.enter_async_context(gate)
+
+    async def probe_metadata(
+        self, ctx: ReadContext, kep_ids: Sequence[str]
+    ) -> tuple[ProbeMetadataRecord, ...]:
+        requested = set(kep_ids)
+        async with self._read_gate(ctx) as (_, authorized):
+            return tuple(
+                ProbeMetadataRecord(
+                    doc_id=obs.doc_id,
+                    title=obs.title,
+                    kep_status=obs.kep_status,
+                    stage=obs.stage,
+                    latest_milestone=obs.latest_milestone,
+                    is_superseded=bool(obs.superseded_by),
+                    dependency=ObservationDependency.from_observation(obs),
+                )
+                for doc_id, obs in sorted(authorized.by_doc_id.items())
+                if doc_id in requested
+            )
+
+    async def search_children(
+        self,
+        ctx: ReadContext,
+        *,
+        question: str,
+        queries: tuple[str, ...],
+        symbols: tuple[str, ...],
+        roles: tuple[SectionRole, ...],
+        logical_doc_ids: tuple[str, ...] | None = None,
+    ) -> SearchChildrenResult:
+        profile = self._evidence_profile
+        async with self._read_gate(ctx) as (conn, authorized):
+            selected = None if logical_doc_ids is None else set(logical_doc_ids)
+            published = PublishedRevisionSet(
+                revisions=tuple(
+                    revision
+                    for revision in authorized.published.revisions
+                    if selected is None
+                    or authorized.observations[
+                        revision.document_id, revision.revision_id
+                    ].doc_id
+                    in selected
+                )
+            )
+            scope = RetrievalScopeBuilder().build_strata_scope(
+                StrataScopeFilter(
+                    target_commit_ts=ctx.target.commit_ts,
+                    section_roles=roles,
+                    logical_doc_ids=logical_doc_ids,
+                ),
+                authorized_domains=ctx.scope.effective_domains,
+                classification_ceiling=ctx.scope.classification_ceiling,
+            )
+            compiled = RetrievalFilterCompiler().compile(scope, published)
+            if compiled.empty:
+                return SearchChildrenResult(children=())
+            exact = await _literal_symbol_candidates(
+                conn,
+                published=published,
+                symbols=symbols,
+                roles=roles,
+                limit=profile.bm25_top_k,
+            )
+        if not callable(getattr(self.embedding, "embed_query", None)):
+            raise DependencyUnavailableError
+        dense = DenseRetriever(
+            embedding=cast(QueryEmbeddingProvider, self.embedding),
+            search=self.index,
+            profile=profile,
+        )
+        dense_results = []
+        for query in dict.fromkeys(queries):
+            result = await dense.retrieve(
+                query, filter_expression=compiled.expression, published=published
+            )
+            if result.status is RetrievalBranchStatus.UNAVAILABLE:
+                raise DependencyUnavailableError
+            dense_results.append(result)
+        bm25 = await BM25Retriever(search=self.index, profile=profile).retrieve(
+            " ".join((question, *symbols)),
+            filter_expression=compiled.expression,
+            published=published,
+        )
+        if bm25.status is RetrievalBranchStatus.UNAVAILABLE:
+            raise DependencyUnavailableError
+        pool = fuse(
+            _merge_dense_queries(dense_results, rrf_k=profile.rrf_k),
+            _merge_lexical(exact, bm25),
+            profile=profile,
+        )
+        if pool.degraded:
+            raise DependencyUnavailableError
+
+        reference_dependencies: list[ObservationDependency] = []
+        retained: list[RetrievalCandidate] = []
+        sources: dict[str, PublishedObservation] = {}
+        by_doc_id = authorized.by_doc_id
+        for candidate in pool.candidates:
+            pair = (candidate.document_id, candidate.revision_id)
+            if (
+                not published.contains(*pair)
+                or candidate.chunk_type is not RetrievalChunkType.TEXT_CHILD
+            ):
+                raise CanonicalDataError
+            observation = authorized.observations[pair]
+            permitted, refs = _reference_check(
+                candidate.retrieval_text, observation, by_doc_id
+            )
+            reference_dependencies.extend(refs)
+            if permitted:
+                retained.append(candidate)
+                sources[candidate.chunk_id] = observation
+        reference_deps = unique_dependencies(reference_dependencies)
+        if not retained:
+            return SearchChildrenResult(
+                children=(), reference_dependencies=reference_deps
+            )
+
+        deps = unique_dependencies(
+            (
+                *reference_deps,
+                *(
+                    ObservationDependency.from_observation(obs)
+                    for obs in sources.values()
+                ),
+            )
+        )
+        async with self._read_gate(ctx, dependencies=deps) as (conn, _):
+            provenance = await _read_chunk_provenance(conn, tuple(sources))
+            for candidate in retained:
+                row = provenance[candidate.chunk_id]
+                if (
+                    row["physical_document_id"] != candidate.document_id
+                    or row["physical_revision_id"] != candidate.revision_id
+                    or row["blob_sha"] != sources[candidate.chunk_id].blob_sha
+                    or row["chunk_type"] != "child"
+                    or row["canonical_type"] != "TEXT_CHILD"
+                    or row["parent_id"] != candidate.parent_id
+                    or row["canonical_parent"] != candidate.parent_id
+                    or row["section_role"] not in roles
+                    or row["content"] != candidate.retrieval_text
+                ):
+                    raise CanonicalDataError
+        if self._reranker is None:
+            raise DependencyUnavailableError
+        ranked = await RerankerService(provider=self._reranker, profile=profile).rerank(
+            pool.model_copy(update={"candidates": tuple(retained)}),
+            original_query=question,
+        )
+        if ranked.degraded or ranked.ordering is not CandidateOrdering.RERANKER:
+            raise DependencyUnavailableError
+        scored = []
+        for candidate in ranked.candidates:
+            scores = candidate.scores
+            if scores.rerank_score is None:
+                continue
+            if candidate.parent_id is None:
+                raise CanonicalDataError
+            obs = sources[candidate.chunk_id]
+            scored.append(
+                ScoredChild(
+                    chunk_id=candidate.chunk_id,
+                    document_id=candidate.document_id,
+                    revision_id=candidate.revision_id,
+                    parent_id=candidate.parent_id,
+                    observation_id=obs.observation_id,
+                    doc_id=obs.doc_id,
+                    kep_status=obs.kep_status,
+                    stage=obs.stage,
+                    latest_milestone=obs.latest_milestone,
+                    is_superseded=bool(obs.superseded_by),
+                    section_role=provenance[candidate.chunk_id]["section_role"],
+                    rerank_score=scores.rerank_score,
+                    dense_score=scores.dense_score,
+                    bm25_score=scores.bm25_score,
+                    fusion_score=scores.fusion_score,
+                )
+            )
+        return SearchChildrenResult(
+            children=tuple(scored), reference_dependencies=reference_deps
+        )
+
+    async def fetch_parents(
+        self,
+        ctx: ReadContext,
+        refs_with_scores: Sequence[tuple[ParentRef, float]],
+        *,
+        allowed_roles: tuple[SectionRole, ...],
+        recall_reason: RecallReason,
+    ) -> FetchParentsResult:
+        if not refs_with_scores:
+            return FetchParentsResult(parents=())
+        async with self._read_gate(ctx) as (conn, authorized):
+            sources = tuple(
+                authorized.require(ref.document_id, ref.revision_id, ref.observation_id)
+                for ref, _ in refs_with_scores
+            )
+            provenance = await _read_chunk_provenance(
+                conn, tuple(ref.parent_id for ref, _ in refs_with_scores)
+            )
+        evidence = await self._parent_context.expand(
+            tuple(
+                EvidenceRef(
+                    evidence_type=EvidenceType.TEXT_PARENT,
+                    context_id=ref.parent_id,
+                    document_id=ref.document_id,
+                    revision_id=ref.revision_id,
+                )
+                for ref, _ in refs_with_scores
+            )
+        )
+        by_doc_id = authorized.by_doc_id
+        parents: list[RankedParentEvidence] = []
+        reference_dependencies: list[ObservationDependency] = []
+        for (ref, score), obs, parent in zip(
+            refs_with_scores, sources, evidence, strict=True
+        ):
+            row = provenance[ref.parent_id]
+            if (
+                parent.identity
+                != (
+                    ref.document_id,
+                    ref.revision_id,
+                    EvidenceType.TEXT_PARENT,
+                    ref.parent_id,
+                )
+                or row["physical_document_id"] != ref.document_id
+                or row["physical_revision_id"] != ref.revision_id
+                or row["chunk_type"] != "parent"
+                or row["canonical_type"] != "TEXT_PARENT"
+                or row["parent_id"] is not None
+                or row["canonical_parent"] is not None
+                or row["blob_sha"] != obs.blob_sha
+                or row["section_role"] not in allowed_roles
+                or row["section_path"] != " > ".join(parent.provenance.section_path)
+                or row["content"] != parent.content
+            ):
+                raise CanonicalDataError
+            permitted, refs = _reference_check(
+                f"{row['section_path']}\n{parent.content}", obs, by_doc_id
+            )
+            reference_dependencies.extend(refs)
+            if not permitted:
+                continue
+            parents.append(
+                RankedParentEvidence(
+                    ref=ref,
+                    score=score,
+                    is_superseded=bool(obs.superseded_by),
+                    dependency=ObservationDependency.from_observation(obs),
+                    authorized_see_also=tuple(
+                        doc_id for doc_id in obs.see_also if doc_id in by_doc_id
+                    ),
+                    authorized_superseded_by=tuple(
+                        doc_id for doc_id in obs.superseded_by if doc_id in by_doc_id
+                    ),
+                    item=EvidenceItem(
+                        doc_id=obs.doc_id,
+                        repo=obs.repo,
+                        doc_commit_sha=obs.doc_commit_sha,
+                        file_path=obs.file_path,
+                        blob_sha=obs.blob_sha,
+                        section_path=row["section_path"],
+                        section_role=row["section_role"],
+                        line_start=row["line_start"],
+                        line_end=row["line_end"],
+                        kep_status=obs.kep_status,
+                        stage=obs.stage,
+                        latest_milestone=obs.latest_milestone,
+                        recall_reason=recall_reason,
+                        content=parent.content,
+                        is_current_at_target=_active_observation(
+                            obs, ctx.target.version
+                        ),
+                    ),
+                )
+            )
+        return FetchParentsResult(
+            parents=tuple(parents),
+            reference_dependencies=unique_dependencies(reference_dependencies),
+        )
+
+    async def fetch_related(
+        self,
+        ctx: ReadContext,
+        *,
+        source_obs_ref: ObservationDependency,
+        relation: Literal["see_also", "superseded_by"],
+        question: str,
+        queries: tuple[str, ...],
+        symbols: tuple[str, ...],
+        roles: tuple[SectionRole, ...],
+        rerank_min_score: float,
+        active_only: bool,
+    ) -> RelatedExpansionResult:
+        async with self._read_gate(ctx, dependencies=(source_obs_ref,)) as (
+            _,
+            authorized,
+        ):
+            source = authorized.require(
+                source_obs_ref.physical_document_id,
+                source_obs_ref.physical_revision_id,
+                source_obs_ref.observation_id,
+            )
+            targets, deps = _related_observations(
+                source,
+                authorized.by_doc_id,
+                relation=relation,
+                target_version=ctx.target.version,
+                active_only=active_only,
+            )
+        if not targets:
+            return RelatedExpansionResult(
+                parents=(), dependencies=unique_dependencies(deps)
+            )
+        children = await self.search_children(
+            ctx,
+            question=question,
+            queries=queries,
+            symbols=symbols,
+            roles=roles,
+            logical_doc_ids=tuple(sorted(targets)),
+        )
+        loaded = await self.fetch_parents(
+            ctx,
+            select_parent_refs(children.children, min_score=rerank_min_score),
+            allowed_roles=roles,
+            recall_reason="see_also_1hop"
+            if relation == "see_also"
+            else "superseded_by",
+        )
+        return RelatedExpansionResult(
+            parents=loaded.parents,
+            dependencies=unique_dependencies(
+                (
+                    *deps,
+                    *children.reference_dependencies,
+                    *loaded.reference_dependencies,
+                    *(item.dependency for item in loaded.parents),
+                )
+            ),
         )
 
     @staticmethod
@@ -1083,7 +1788,9 @@ class AtlasRagAdapter:
                 **result.model_dump(),
                 "serving_safety": ServingSafety.UNSAFE_TO_SERVE,
                 "unsafe_reasons": tuple(
-                    sorted({*result.unsafe_reasons, "STRATA_PUBLISHED_CURRENT_MISMATCH"})
+                    sorted(
+                        {*result.unsafe_reasons, "STRATA_PUBLISHED_CURRENT_MISMATCH"}
+                    )
                 ),
             }
         )

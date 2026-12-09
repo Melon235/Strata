@@ -1,0 +1,9 @@
+mappings:
+  - path_prefixes:
+      - "pkg/controller/job/"
+    kep_ids: ["KEP-3329", "KEP-3939"]
+    rationale: "Job controller implements podFailurePolicy and podReplacementPolicy"
+  - path_prefixes:
+      - "pkg/apis/batch/v1/"
+    kep_ids: ["KEP-3329", "KEP-3939"]
+    rationale: "batch/v1 defaults and validation enforce KEP-3329/3939 interaction"

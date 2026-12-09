@@ -5,12 +5,23 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Collection, Iterable
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Self
+from unicodedata import category
 
 import yaml  # type: ignore[import-untyped]
 from atlasrag.domain.ingestion.source import canonical_relative_source_path
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+    model_validator,
+)
 
 OPEN_ENDED_TS = 253402300799
 KEP_DOMAIN = "strata-sig-apps"
@@ -340,3 +351,313 @@ def read_frozen_document(
 ) -> tuple[bytes, ParsedKepMetadata]:
     readme, yaml_bytes = read_frozen_bytes(raw_root, entry)
     return readme, parse_kep_metadata(entry, yaml_bytes)
+
+
+class StrataStatus(StrEnum):
+    OK = "OK"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    CONFLICT_DETECTED = "CONFLICT_DETECTED"
+    EXPIRED_OR_DRAFT_ONLY = "EXPIRED_OR_DRAFT_ONLY"
+    AUTH_OR_SERVICE_ERROR = "AUTH_OR_SERVICE_ERROR"
+
+
+QueryMode = Literal["auto", "active", "history"]
+DisplayPolicy = Literal["active", "history"]
+RecallReason = Literal["direct_match", "see_also_1hop", "superseded_by"]
+_Count = Annotated[StrictInt, Field(ge=0)]
+
+
+def normalize_relative_posix_path(path: str) -> str:
+    while path.startswith("./"):
+        path = path[2:]
+    if (
+        not path
+        or "\\" in path
+        or any(part in {"", ".", ".."} for part in path.split("/"))
+        or any(char.isspace() or category(char) == "Cc" for char in path)
+    ):
+        raise ValueError("expected a relative POSIX path")
+    return path
+
+
+def _normalize_paths(paths: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(normalize_relative_posix_path(path) for path in paths)
+
+
+class ProbeDesignConstraintsRequest(FrozenModel):
+    file_paths: Annotated[tuple[Nonblank, ...], Field(max_length=64)]
+
+    _paths = field_validator("file_paths")(_normalize_paths)
+
+
+class ProbeConstraintItem(FrozenModel):
+    kep_id: KepId
+    title: Nonblank
+    stage: Nonblank
+    latest_milestone: Nonblank
+    matched_paths: tuple[Nonblank, ...]
+
+
+class ProbeDesignConstraintsResponse(FrozenModel):
+    status: Literal["OK", "AUTH_OR_SERVICE_ERROR"]
+    target_commit: GitSha
+    constraints: tuple[ProbeConstraintItem, ...] = ()
+
+    @model_validator(mode="after")
+    def check_status(self) -> Self:
+        if self.status == StrataStatus.AUTH_OR_SERVICE_ERROR and self.constraints:
+            raise ValueError("error responses must have empty constraints")
+        return self
+
+
+class QueryDesignContextRequest(FrozenModel):
+    decision_question: Annotated[Nonblank, Field(max_length=4096)]
+    symbols: Annotated[
+        tuple[Annotated[Nonblank, Field(max_length=128)], ...], Field(max_length=32)
+    ] = ()
+    file_paths: Annotated[tuple[Nonblank, ...], Field(max_length=32)] = ()
+    mode: QueryMode = "auto"
+
+    _paths = field_validator("file_paths")(_normalize_paths)
+
+
+class EvidenceItem(FrozenModel):
+    doc_id: KepId
+    repo: Nonblank
+    doc_commit_sha: GitSha
+    file_path: Nonblank
+    blob_sha: GitSha
+    section_path: Nonblank
+    section_role: SectionRole
+    line_start: LineNumber
+    line_end: LineNumber
+    kep_status: KepStatus
+    stage: Nonblank
+    latest_milestone: Nonblank
+    recall_reason: RecallReason
+    content: Nonblank
+    is_current_at_target: bool
+
+    _path = field_validator("file_path")(normalize_relative_posix_path)
+
+    @model_validator(mode="after")
+    def check_range(self) -> Self:
+        if self.line_start > self.line_end:
+            raise ValueError("invalid source line range")
+        return self
+
+
+class QueryMetrics(FrozenModel):
+    router_used: bool = False
+    router_tokens: _Count = 0
+    verifier_tokens: _Count = 0
+    latency_ms: _Count = 0
+
+
+class QueryDesignContextResponse(FrozenModel):
+    status: StrataStatus
+    target_commit: GitSha
+    evidences: Annotated[tuple[EvidenceItem, ...], Field(max_length=3)] = ()
+    conflict_summary: Nonblank | None = None
+    missing_decision: Nonblank | None = None
+    metrics: QueryMetrics
+
+    @model_validator(mode="after")
+    def check_status(self) -> Self:
+        n = len(self.evidences)
+        summary = self.conflict_summary is not None
+        missing = self.missing_decision is not None
+        match self.status:
+            case StrataStatus.OK:
+                valid = n > 0 and not summary and not missing
+            case StrataStatus.CONFLICT_DETECTED:
+                valid = n == 2 and summary and not missing
+            case (
+                StrataStatus.INSUFFICIENT_EVIDENCE | StrataStatus.EXPIRED_OR_DRAFT_ONLY
+            ):
+                valid = n == 0 and not summary and missing
+            case StrataStatus.AUTH_OR_SERVICE_ERROR:
+                valid = n == 0 and not summary and not missing
+        if not valid:
+            raise ValueError("response fields do not match the status")
+        return self
+
+
+class ObservationDependency(FrozenModel):
+    doc_id: KepId
+    physical_document_id: Nonblank
+    physical_revision_id: Nonblank
+    observation_id: Nonblank
+
+    @classmethod
+    def from_observation(cls, observation: PublishedObservation) -> Self:
+        return cls(
+            doc_id=observation.doc_id,
+            physical_document_id=observation.physical_document_id,
+            physical_revision_id=observation.physical_revision_id,
+            observation_id=observation.observation_id,
+        )
+
+
+def unique_dependencies(
+    dependencies: Iterable[ObservationDependency],
+) -> tuple[ObservationDependency, ...]:
+    return tuple(
+        sorted(
+            set(dependencies),
+            key=lambda dep: (
+                dep.doc_id,
+                dep.physical_document_id,
+                dep.physical_revision_id,
+                dep.observation_id,
+            ),
+        )
+    )
+
+
+class ProbeMetadataRecord(FrozenModel):
+    doc_id: KepId
+    title: Nonblank
+    kep_status: KepStatus
+    stage: Nonblank
+    latest_milestone: Nonblank
+    is_superseded: bool
+    dependency: ObservationDependency
+
+
+class ScoredChild(FrozenModel):
+    chunk_id: Nonblank
+    document_id: Nonblank
+    revision_id: Nonblank
+    parent_id: Nonblank
+    observation_id: Nonblank
+    doc_id: KepId
+    kep_status: KepStatus
+    stage: Nonblank
+    latest_milestone: Nonblank
+    is_superseded: bool
+    section_role: SectionRole
+    rerank_score: Annotated[float, Field(allow_inf_nan=False)]
+    dense_score: float | None = None
+    bm25_score: float | None = None
+    fusion_score: float | None = None
+
+
+class SearchChildrenResult(FrozenModel):
+    children: tuple[ScoredChild, ...]
+    reference_dependencies: tuple[ObservationDependency, ...] = ()
+
+
+class ParentRef(FrozenModel):
+    document_id: Nonblank
+    revision_id: Nonblank
+    parent_id: Nonblank
+    observation_id: Nonblank
+
+
+class RankedParentEvidence(FrozenModel):
+    ref: ParentRef
+    item: EvidenceItem
+    score: Annotated[float, Field(allow_inf_nan=False)]
+    is_superseded: bool
+    dependency: ObservationDependency
+    authorized_see_also: tuple[KepId, ...] = ()
+    authorized_superseded_by: tuple[KepId, ...] = ()
+
+
+class FetchParentsResult(FrozenModel):
+    parents: tuple[RankedParentEvidence, ...]
+    reference_dependencies: tuple[ObservationDependency, ...] = ()
+
+
+class RelatedExpansionResult(FrozenModel):
+    parents: tuple[RankedParentEvidence, ...]
+    dependencies: tuple[ObservationDependency, ...] = ()
+
+
+class ReadContextStamp(FrozenModel):
+    scope_hash: Nonblank
+    target_commit: GitSha
+    target_commit_ts: Timestamp
+    target_version: Nonblank
+    epochs: tuple[tuple[str, int], ...]
+    corpus_generation: int
+    request_mode: QueryMode | None = None
+    display_policy: DisplayPolicy | None = None
+
+
+class ProbeExecution(FrozenModel):
+    response: ProbeDesignConstraintsResponse
+    dependencies: tuple[ObservationDependency, ...]
+    stamp: ReadContextStamp | None = None
+
+    @model_validator(mode="after")
+    def check_receipt(self) -> Self:
+        invalid = self.response.status == StrataStatus.AUTH_OR_SERVICE_ERROR
+        if invalid and (self.stamp is not None or self.dependencies):
+            raise ValueError("error receipts must not carry read context")
+        if not invalid and self.stamp is None:
+            raise ValueError("business receipts require a read context")
+        return self
+
+
+class QueryExecution(FrozenModel):
+    response: QueryDesignContextResponse
+    dependencies: tuple[ObservationDependency, ...]
+    stamp: ReadContextStamp | None = None
+
+    @model_validator(mode="after")
+    def check_receipt(self) -> Self:
+        invalid = self.response.status is StrataStatus.AUTH_OR_SERVICE_ERROR
+        if invalid and (self.stamp is not None or self.dependencies):
+            raise ValueError("error receipts must not carry read context")
+        if not invalid and self.stamp is None:
+            raise ValueError("business receipts require a read context")
+        return self
+
+
+def parse_milestone_version(value: str | None) -> tuple[int, int, int] | None:
+    if value is None:
+        return None
+    match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", value)
+    if match is None:
+        return None
+    try:
+        return int(match[1]), int(match[2]), int(match[3] or "0")
+    except ValueError:
+        return None
+
+
+def is_active_kep(
+    *,
+    kep_status: str,
+    latest_milestone: str | None,
+    target_version: str | None,
+    is_superseded: bool,
+) -> bool:
+    if kep_status != "implemented" or is_superseded:
+        return False
+    milestone = parse_milestone_version(latest_milestone)
+    target = parse_milestone_version(target_version)
+    return milestone is not None and target is not None and milestone <= target
+
+
+_KEP_REFERENCE = re.compile(
+    r"(?<![A-Za-z0-9_])KEP-([0-9]+)(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9])([0-9]+)-[a-z0-9][a-z0-9-]*"
+    r"|(?:/|\.\./)keps/[^/\s)]+/([0-9]+)(?![0-9])",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def extract_all_kep_references(text: str) -> frozenset[str]:
+    return frozenset(
+        f"KEP-{match[1] or match[2] or match[3]}"
+        for match in _KEP_REFERENCE.finditer(text)
+    )
+
+
+def find_referenced_kep_ids(
+    text: str, candidate_kep_ids: Collection[str]
+) -> frozenset[str]:
+    return extract_all_kep_references(text).intersection(candidate_kep_ids)
