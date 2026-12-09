@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Discarded legacy draft (not part of Strata)
+docs/engineering-context-mcp-design.md
+
+# Vendored dependency (own git history, pinned in docs/atlasrag-recon.md)
+vendor/AtlasRAG/
+
+# Frozen raw corpus (fetched by orchestrator, not committed)
+data/snapshots/raw/
+
+# Orchestrator runtime state
+.orchestrator/state.json
+.orchestrator/state.tmp
+.orchestrator/inbox/
+.orchestrator/events.jsonl
+
+# Local secrets
+.env

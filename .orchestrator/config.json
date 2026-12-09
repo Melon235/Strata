@@ -1,0 +1,29 @@
+{
+  "workspace": "/home/melon/projects/Strata",
+  "github_remote": "https://github.com/Melon235/Strata.git",
+  "codex_bin": "/home/melon/.local/share/codex/desktop-cli/public/current/codex",
+  "codex_sessions_dir": "/home/melon/.codex/sessions",
+  "state_file": "/home/melon/projects/Strata/.orchestrator/state.json",
+  "inbox_dir": "/home/melon/projects/Strata/.orchestrator/inbox",
+  "events_file": "/home/melon/projects/Strata/.orchestrator/events.jsonl",
+  "limits": {
+    "max_advisor_rounds": 3,
+    "max_review_rounds": 5,
+    "default_wait_timeout_sec": 1800,
+    "poll_interval_sec": 2.0
+  },
+  "threads": {
+    "worker": {
+      "id": "01a254fe-895d-7163-811e-61c0c6e83536",
+      "role": "项目实现 (Worker)"
+    },
+    "review": {
+      "id": "01a25500-c92d-7261-a495-8b14bacefcf5",
+      "role": "项目审查 (Reviewer)"
+    },
+    "advisor": {
+      "id": "01a25502-eeb9-7bd2-ba20-2cd616404c62",
+      "role": "项目建议 (Advisor)"
+    }
+  }
+}

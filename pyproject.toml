@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=83.0.0,<85.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strata"
+version = "0.1.0"
+description = "面向 Coding Agent 的工程设计上下文 MCP 服务"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "atlasrag>=1.0.0",
+    "mcp>=1.20",
+    "pyjwt>=2.10",
+    "pyyaml>=6",
+    "pydantic>=2.12.0,<3.0.0",
+]
+
+[dependency-groups]
+dev = ["pytest", "ruff", "mypy"]
+
+[tool.uv.sources]
+atlasrag = { path = "vendor/AtlasRAG", editable = true }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["strata*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = '-m "not integration"'
+markers = ["integration: requires local infrastructure"]
