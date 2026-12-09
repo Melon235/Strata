@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from time import time
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from uuid import uuid4
 
 import jwt
@@ -248,12 +248,15 @@ class Environment:
         return result.document_id
 
 
-def _dsn_for_schema(dsn, schema):
+def _dsn_for_schema(dsn: str, schema: str) -> str:
     url = urlsplit(dsn)
     assert url.scheme in {"postgresql", "postgresql+psycopg"}
-    query = dict(parse_qsl(url.query, keep_blank_values=True))
+    # libpq treats a literal plus in the query as data.
+    query = dict(parse_qsl(url.query.replace("+", "%2B"), keep_blank_values=True))
     query["options"] = f"{query.get('options', '')} -c search_path={schema}".strip()
-    return url._replace(scheme="postgresql", query=urlencode(query)).geturl()
+    return url._replace(
+        scheme="postgresql", query=urlencode(query, quote_via=quote)
+    ).geturl()
 
 
 @pytest_asyncio.fixture(loop_scope="module")
@@ -282,8 +285,8 @@ async def env(endpoints, qwen, tmp_path):
                 timeout=60,
             )
             pool = PostgresPool(dsn, max_size=16, timeout=8)
-            await pool.open()
             try:
+                await pool.open()
                 client = await asyncio.to_thread(MilvusClient, uri=milvus, timeout=8)
                 try:
                     materialized = tmp_path / "materialized"
