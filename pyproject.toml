@@ -31,3 +31,6 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = '-m "not integration"'
 markers = ["integration: requires local infrastructure"]
+
+[tool.mypy]
+mypy_path = ["vendor/AtlasRAG/src"]

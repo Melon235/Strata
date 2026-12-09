@@ -17,12 +17,14 @@ vendor/AtlasRAG/
 
 # Frozen raw corpus (fetched by orchestrator, not committed)
 data/snapshots/raw/
+data/snapshots/materialized/
 
 # Orchestrator runtime state
 .orchestrator/state.json
 .orchestrator/state.tmp
 .orchestrator/inbox/
 .orchestrator/events.jsonl
+.orchestrator/infra/
 
 # Local secrets
 .env
