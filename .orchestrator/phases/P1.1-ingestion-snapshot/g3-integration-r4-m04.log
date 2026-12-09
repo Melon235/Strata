@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 10 items / 9 deselected / 1 selected
+
+tests/test_ingest_integration.py::test_recovery_rejects_granted_unpublished_document_without_current PASSED [100%]
+
+======================= 1 passed, 9 deselected in 8.43s ========================

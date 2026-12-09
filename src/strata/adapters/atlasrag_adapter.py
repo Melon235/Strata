@@ -432,6 +432,36 @@ class AtlasRagAdapter:
                 raise ObservationConflict(
                     "frozen observation is already bound to another revision"
                 )
+            # Reserve the interval of an interrupted vendor current for its replay.
+            unfinished = await (
+                await conn.execute(
+                    """
+                    SELECT o.snapshot_id FROM strata_observations AS o
+                    JOIN documents AS doc ON doc.document_id=o.physical_document_id
+                    WHERE o.doc_id=%s AND NOT o.published
+                      AND o.observation_id<>%s AND o.physical_document_id<>%s
+                      AND doc.current_revision_id IS NOT NULL
+                      AND o.valid_from_ts < %s AND o.valid_to_ts > %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM strata_observations AS p
+                          WHERE p.physical_document_id=o.physical_document_id AND p.published
+                      )
+                    ORDER BY o.snapshot_id LIMIT 1
+                    """,
+                    (
+                        pending.doc_id,
+                        pending.observation_id,
+                        d,
+                        pending.declared_valid_to_ts,
+                        pending.valid_from_ts,
+                    ),
+                )
+            ).fetchone()
+            if unfinished is not None:
+                raise ObservationConflict(
+                    "overlapping unfinished current: "
+                    f"recover snapshot {unfinished['snapshot_id']!r} first"
+                )
             await _predecessor(conn, pending)
             stored = await DocumentRepository(conn).get_by_id(d)
             await conn.execute(

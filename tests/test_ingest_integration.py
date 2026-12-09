@@ -883,6 +883,72 @@ class Interrupted(RuntimeError):
     pass
 
 
+async def test_interrupted_publish_blocks_overlapping_snapshot_until_recovered(
+    env, frozen, monkeypatch
+):
+    first = variation(env, frozen, "interrupted-a", start=10, stop=25)
+    second = variation(
+        env, frozen, "overlapping-b", start=20, stop=30, status="implemented"
+    )
+    a = env.adapter.observation(first[0], first[1][0])
+    b = env.adapter.observation(second[0], second[1][0])
+    assert a.doc_id == b.doc_id
+    assert a.physical_document_id != b.physical_document_id
+    await env.adapter.set_kep_acl(a.doc_id, ["alice"])
+    generation = await env.generation()
+
+    async def stop_before_strata_publish(_pending):
+        raise Interrupted("committed vendor current")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.adapter, "_publish", stop_before_strata_publish)
+        with pytest.raises(Interrupted, match="vendor current"):
+            await env.admit(first)
+
+    assert await env.sql(
+        """
+        SELECT o.published, d.current_revision_id FROM strata_observations AS o
+        JOIN documents AS d ON d.document_id=o.physical_document_id
+        WHERE o.observation_id=%s
+        """,
+        (a.observation_id,),
+    ) == [{"published": False, "current_revision_id": a.physical_revision_id}]
+    assert await env.rows(a.physical_document_id)
+    assert await env.generation() == generation
+
+    async def unexpected_build(*_args):
+        pytest.fail("The overlapping snapshot or interrupted current reached vendor build")
+
+    monkeypatch.setattr(env.adapter, "_build", unexpected_build)
+    with pytest.raises(ObservationConflict, match=re.escape(a.snapshot_id)):
+        await env.admit(second)
+    assert not await env.sql(
+        "SELECT 1 FROM strata_observations WHERE physical_document_id=%s",
+        (b.physical_document_id,),
+    )
+    assert not await env.sql(
+        "SELECT 1 FROM documents WHERE document_id=%s", (b.physical_document_id,)
+    )
+    assert not await env.rows(b.physical_document_id)
+    assert await env.generation() == generation
+
+    recovered = await env.admit(first)
+    assert recovered.created == 1
+    assert recovered.documents[0].observation_id == a.observation_id
+    assert await env.generation() == generation + 1
+    pair = (a.physical_document_id, a.physical_revision_id)
+    assert (await visible(env, 22)).published.pairs == (pair,)
+    matches = await retrieve(env, 22, "PreemptedByScheduler")
+    for branch in (matches.dense, matches.bm25):
+        assert branch.status is RetrievalBranchStatus.OK
+        assert {(hit.document_id, hit.revision_id) for hit in branch.candidates} == {pair}
+
+    with pytest.raises(ObservationConflict, match="overlapping observations"):
+        await env.admit(second)
+    assert await env.generation() == generation + 1
+    assert (await env.adapter.verify()).serving_safety is ServingSafety.SAFE_TO_SERVE
+
+
 async def test_recovery_rejects_granted_unpublished_document_without_current(
     env, frozen, monkeypatch
 ):
