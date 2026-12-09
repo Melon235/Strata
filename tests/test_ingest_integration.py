@@ -23,7 +23,8 @@ import pytest_asyncio
 import yaml
 from atlasrag.application.document_build import DocumentBuildRunner
 from atlasrag.config.fingerprint import pipeline_fingerprint
-from atlasrag.domain.enums import ClassificationLevel
+from atlasrag.domain.enums import ClassificationLevel, RetrievalBranchStatus
+from atlasrag.domain.errors import CanonicalDataError
 from atlasrag.domain.ingestion.source import SourceFile
 from atlasrag.domain.mcp import (
     McpScopeDeniedError,
@@ -531,6 +532,30 @@ async def test_g3_1_empty_database_native_coexistence_verification_and_repair(
     } == {key: v["structured_metadata"] for key, v in original.items()}
 
 
+async def test_verify_rejects_deleted_document_with_published_observation(env, frozen):
+    snapshot = variation(env, frozen, "missing-document", start=10, stop=20)
+    (published,) = (await env.admit(snapshot)).documents
+    d = published.physical_document_id
+    assert await env.rows(d)
+    assert (await env.adapter.verify()).serving_safety is ServingSafety.SAFE_TO_SERVE
+    query = "SELECT * FROM strata_observations WHERE physical_document_id=%s AND published"
+    before = await env.sql(query, (d,))
+    assert len(before) == 1
+
+    await env.adapter.index.delete_document(d)
+    async with PostgresUnitOfWork(env.adapter.pool) as unit:
+        await unit.chunks.delete_document(d)
+        await unit.elements.delete_document(d)
+        assert await unit.documents.delete(d) == 1
+        await unit.commit()
+
+    assert not await env.rows(d)
+    assert await env.sql(query, (d,)) == before
+    result = await env.adapter.verify()
+    assert result.serving_safety is ServingSafety.UNSAFE_TO_SERVE
+    assert "STRATA_PUBLISHED_CURRENT_MISMATCH" in result.unsafe_reasons
+
+
 async def test_g3_2_exact_replay_has_no_embedding_index_writes_or_new_generation(
     env, frozen
 ):
@@ -607,14 +632,9 @@ async def test_g3_3_successor_closure_overlap_and_relational_constraints(env, fr
         env.adapter.embedding.embed_calls,
         env.adapter.index.index_write_calls,
     )
-    original = older[1][0]
-    changed = original.model_copy(
-        update={
-            "metadata": original.metadata.model_copy(update={"title": "drifted title"})
-        }
-    )
+    changed = older[0].model_copy(update={"doc_commit_ts": 101})
     with pytest.raises(ObservationConflict, match="conflicting frozen metadata"):
-        await env.admit((older[0], (changed,)))
+        await env.admit((changed, older[1]))
     assert counts == (
         await env.generation(),
         env.adapter.embedding.embed_calls,
@@ -661,6 +681,94 @@ async def test_g3_3_successor_closure_overlap_and_relational_constraints(env, fr
         await env.sql(insert, tuple(fields[0].values()))
 
 
+async def test_conflicting_physical_versions_serialize_by_logical_kep(
+    env, frozen, monkeypatch
+):
+    first = variation(env, frozen, "race-first", start=10, stop=25)
+    second = variation(
+        env, frozen, "race-second", start=20, stop=30, status="implemented"
+    )
+    winner = env.adapter.observation(first[0], first[1][0])
+    loser = env.adapter.observation(second[0], second[1][0])
+    assert winner.doc_id == loser.doc_id
+    assert winner.physical_document_id != loser.physical_document_id
+    await env.adapter.set_kep_acl(winner.doc_id, ["alice"])
+    generation = await env.generation()
+
+    staged, release = asyncio.Event(), asyncio.Event()
+    write_lock = env.adapter._kep_write_lock
+    stage = env.adapter._stage
+    owner_pid = None
+
+    @asynccontextmanager
+    async def observe_lock(doc_id):
+        nonlocal owner_pid
+        async with write_lock(doc_id) as lease:
+            if owner_pid is None:
+                owner_pid = lease.info.backend_pid
+            yield lease
+
+    async def pause_after_stage(pending, provenance):
+        result = await stage(pending, provenance)
+        assert pending.physical_document_id == winner.physical_document_id
+        staged.set()
+        await release.wait()
+        return result
+
+    async def reject_overlap():
+        with pytest.raises(ObservationConflict, match="overlapping"):
+            await env.admit(second)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.adapter, "_kep_write_lock", observe_lock)
+        patch.setattr(env.adapter, "_stage", pause_after_stage)
+        async with asyncio.TaskGroup() as tasks:
+            first_task = tasks.create_task(env.admit(first))
+            await asyncio.wait_for(staged.wait(), timeout=15)
+            assert owner_pid is not None
+            tasks.create_task(reject_overlap())
+            try:
+                async with asyncio.timeout(15):
+                    while True:
+                        [state] = await env.sql(
+                            """
+                            SELECT EXISTS (
+                              SELECT 1 FROM pg_locks
+                              WHERE locktype='advisory' AND NOT granted
+                                AND %s = ANY(pg_blocking_pids(pid))
+                            ) AS waiting
+                            """,
+                            (owner_pid,),
+                        )
+                        if state["waiting"]:
+                            break
+                        await asyncio.sleep(0.05)
+            finally:
+                release.set()
+
+    assert first_task.result().created == 1
+    assert await env.generation() == generation + 1
+    winning_pair = (winner.physical_document_id, winner.physical_revision_id)
+    assert (await visible(env, 22)).published.pairs == (winning_pair,)
+    assert not (await visible(env, 27)).published.revisions
+    matches = await retrieve(env, 22, "PreemptedByScheduler")
+    for branch in (matches.dense, matches.bm25):
+        assert branch.status is RetrievalBranchStatus.OK
+        assert {(hit.document_id, hit.revision_id) for hit in branch.candidates} == {
+            winning_pair
+        }
+    assert not await env.rows(loser.physical_document_id)
+    assert not await env.sql(
+        "SELECT current_revision_id FROM documents WHERE document_id=%s",
+        (loser.physical_document_id,),
+    )
+    assert not await env.sql(
+        "SELECT 1 FROM strata_observations WHERE physical_document_id=%s",
+        (loser.physical_document_id,),
+    )
+    assert (await env.adapter.verify()).serving_safety is ServingSafety.SAFE_TO_SERVE
+
+
 def _without_envelope(rows):
     return {
         key: {
@@ -688,10 +796,10 @@ async def test_g3_4_disjoint_observations_vector_fidelity_and_concurrent_envelop
     before = await env.rows(original.physical_document_id)
     embeds = env.adapter.embedding.embed_calls
 
-    # Pause the right writer after it owns the D lock and reaches the projection write.
+    # Pause the right writer while it holds the KEP lock and updates the projection.
     inside, release, second_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
     op = env.adapter.index.upsert_structured_metadata_in_place
-    lock = env.adapter._document_lock
+    lock = env.adapter._kep_write_lock
 
     async def blocked_write(projections):
         if not inside.is_set():
@@ -700,15 +808,15 @@ async def test_g3_4_disjoint_observations_vector_fidelity_and_concurrent_envelop
         await op(projections)
 
     @asynccontextmanager
-    async def watched_lock(document_id):
+    async def watched_lock(doc_id):
         if inside.is_set():
             second_entered.set()
-        async with lock(document_id) as lease:
+        async with lock(doc_id) as lease:
             yield lease
 
     left = variation(env, frozen, "left", start=5, stop=8)
     with monkeypatch.context() as patch:
-        patch.setattr(env.adapter, "_document_lock", watched_lock)
+        patch.setattr(env.adapter, "_kep_write_lock", watched_lock)
         patch.setattr(
             env.adapter.index, "upsert_structured_metadata_in_place", blocked_write
         )
@@ -772,6 +880,49 @@ async def test_g3_4_disjoint_observations_vector_fidelity_and_concurrent_envelop
 
 class Interrupted(RuntimeError):
     pass
+
+
+async def test_recovery_rejects_granted_unpublished_document_without_current(
+    env, frozen, monkeypatch
+):
+    snapshot = variation(env, frozen, "unpublished-grants", start=10, stop=20)
+    pending = env.adapter.observation(snapshot[0], snapshot[1][0])
+    d = pending.physical_document_id
+    persist = DocumentBuildServices.persist_parsed
+
+    async def stop_after_parse(self, document):
+        await persist(self, document)
+        raise Interrupted("durable PARSED")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(DocumentBuildServices, "persist_parsed", stop_after_parse)
+        with pytest.raises(Interrupted, match="PARSED"):
+            await env.admit(snapshot)
+
+    row = await env.sql(
+        """
+        UPDATE documents SET acl_principals=%s WHERE document_id=%s
+        RETURNING current_revision_id, acl_principals
+        """,
+        (["alice"], d),
+    )
+    assert row == [{"current_revision_id": None, "acl_principals": ["alice"]}]
+    generation = await env.generation()
+
+    async def unexpected_build(*_args):
+        pytest.fail("An unpublished document with grants reached build or recovery")
+
+    monkeypatch.setattr(env.adapter, "_build", unexpected_build)
+    with pytest.raises(CanonicalDataError):
+        await env.admit(snapshot)
+    assert await env.generation() == generation
+    assert await env.sql(
+        "SELECT published FROM strata_observations WHERE physical_document_id=%s", (d,)
+    ) == [{"published": False}]
+    assert await env.sql(
+        "SELECT current_revision_id, acl_principals FROM documents WHERE document_id=%s",
+        (d,),
+    ) == row
 
 
 async def test_g3_5_recovery_after_parsed_vendor_publish_partial_upsert_and_nonready(
@@ -977,7 +1128,9 @@ async def test_g3_6_acl_fixed_domain_and_real_revocation_watermark(
         )
 
 
-async def test_g3_7_real_dense_and_bm25_filter_json_and_pg_exact_pairs(env, frozen):
+async def test_g3_7_real_dense_and_bm25_filter_json_and_pg_exact_pairs(
+    env, frozen, monkeypatch
+):
     provisional = variation(env, frozen, "window-a", start=10, stop=20)
     later = variation(env, frozen, "window-b", start=30, stop=40)
     await env.admit(provisional)
@@ -995,9 +1148,49 @@ async def test_g3_7_real_dense_and_bm25_filter_json_and_pg_exact_pairs(env, froz
     assert len(authorized.published.revisions) == 1
     doc = authorized.published.revisions[0]
     assert doc.document_id != withheld.physical_document_id
+    provenance = {
+        row["chunk_id"]: row
+        for row in await env.sql(
+            """
+            SELECT chunk_id, section_path, section_role, line_start, line_end
+            FROM strata_chunk_provenance
+            WHERE physical_document_id=%s AND physical_revision_id=%s AND chunk_type='child'
+            """,
+            (doc.document_id, doc.revision_id),
+        )
+    }
+    (table_child,) = (
+        key
+        for key, row in provenance.items()
+        if row["section_path"] == "Design Details > Preemption Retry Matrix"
+        and (row["line_start"], row["line_end"]) == (19, 22)
+    )
+    (alternative_child,) = (
+        key
+        for key, row in provenance.items()
+        if row["section_path"] == "Alternatives > Reuse backoffLimit directly"
+        and (row["line_start"], row["line_end"]) == (45, 46)
+    )
+
+    def assert_role(matches, role, expected_child):
+        for branch in (matches.dense, matches.bm25):
+            assert branch.status is RetrievalBranchStatus.OK
+            assert expected_child in {hit.chunk_id for hit in branch.candidates}
+            for hit in branch.candidates:
+                assert (hit.document_id, hit.revision_id) == (
+                    doc.document_id,
+                    doc.revision_id,
+                )
+                assert provenance[hit.chunk_id]["section_role"] == role
+
+    def assert_empty(matches):
+        assert matches.dense.status is RetrievalBranchStatus.EMPTY
+        assert matches.bm25.status is RetrievalBranchStatus.EMPTY
+        assert _both(matches) == ((), ())
+
     native_rows = await env.rows(native)
     ordinary = next(iter(native_rows.values()))
-    assert ordinary["structured_metadata"].get("strata") is None
+    assert "strata" not in ordinary["structured_metadata"]
     native_set = PublishedRevisionSet(
         revisions=(
             PublishedRevision(
@@ -1010,47 +1203,49 @@ async def test_g3_7_real_dense_and_bm25_filter_json_and_pg_exact_pairs(env, froz
             ),
         )
     )
-    assert not any(
-        _both(await retrieve(env, 19, "Preemption Retry Matrix", published=native_set))
+    assert_empty(
+        await retrieve(env, 19, "Preemption Retry Matrix", published=native_set)
     )
     for ts in (10, 19, 30, 39):
         matches = await retrieve(
             env,
             ts,
-            "Preemption Retry Matrix",
+            "PreemptedByScheduler",
             roles=("normative",),
             doc_ids=("KEP-9901",),
             statuses=("provisional",),
         )
-        for branch in _both(matches):
-            assert branch and all(row.document_id == doc.document_id for row in branch)
-    for ts in (9, 20, 29, 40):
-        assert not any(_both(await retrieve(env, ts, "Preemption Retry Matrix")))
+        assert_role(matches, "normative", table_child)
+    assert_role(
+        await retrieve(env, 19, "backoffLimit", roles=("rejected_alternatives",)),
+        "rejected_alternatives",
+        alternative_child,
+    )
     for ts in (9, 40):
-        assert not any(
-            _both(
-                await retrieve(
-                    env, ts, "Preemption Retry Matrix", published=authorized.published
-                )
+        assert_empty(
+            await retrieve(
+                env, ts, "Preemption Retry Matrix", published=authorized.published
             )
         )
     for options in (
-        {"roles": ()},
-        {"doc_ids": ()},
-        {"statuses": ()},
         {"doc_ids": ("KEP-3329",)},
         {"statuses": ("implemented",)},
     ):
-        assert not any(
-            _both(await retrieve(env, 19, "Preemption Retry Matrix", **options))
-        )
-    assert all(
-        _both(await retrieve(env, 19, "backoffLimit", roles=("rejected_alternatives",)))
-    )
-    assert not any(
-        _both(
-            await retrieve(
-                env, 19, "Preemption Retry Matrix", published=PublishedRevisionSet()
-            )
-        )
-    )
+        assert_empty(await retrieve(env, 19, "Preemption Retry Matrix", **options))
+
+    async def unexpected_search(*_args, **_kwargs):
+        pytest.fail("An empty scope reached the query embedding or search backend")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.adapter.embedding, "embed_query", unexpected_search)
+        patch.setattr(env.adapter.index, "search_dense", unexpected_search)
+        patch.setattr(env.adapter.index, "search_bm25", unexpected_search)
+        for ts in (9, 20, 29, 40):
+            assert_empty(await retrieve(env, ts, "Preemption Retry Matrix"))
+        for options in (
+            {"roles": ()},
+            {"doc_ids": ()},
+            {"statuses": ()},
+            {"published": PublishedRevisionSet()},
+        ):
+            assert_empty(await retrieve(env, 19, "Preemption Retry Matrix", **options))

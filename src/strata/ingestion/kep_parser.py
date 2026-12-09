@@ -35,7 +35,8 @@ from strata.models import (
     ParsedKepDocument,
     ParsedSection,
     SectionRole,
-    read_frozen_document,
+    parse_kep_metadata,
+    read_frozen_bytes,
 )
 
 PARSER_VERSION = "strata-kep-parser-v1"
@@ -121,7 +122,8 @@ def _children(text: str, first_line: int) -> tuple[ParsedChild, ...]:
 def parse_sections(
     raw: bytes,
 ) -> tuple[tuple[ParsedSection, ...], tuple[tuple[int, int], ...]]:
-    lines = raw.decode("utf-8").splitlines()
+    text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.removesuffix("\n").split("\n")
     headings = [*_headings(lines), (len(lines), 1, "")]
     sections: list[ParsedSection] = []
     excluded: list[tuple[int, int]] = []
@@ -191,12 +193,14 @@ def parse_sections(
 
 
 def parse_kep(raw_root: Path, entry: FrozenDocumentEntry) -> ParsedKepDocument:
-    readme, metadata = read_frozen_document(raw_root, entry)
+    readme, yaml_bytes = read_frozen_bytes(raw_root, entry)
+    metadata = parse_kep_metadata(entry, yaml_bytes)
     sections, excluded = parse_sections(readme)
     return ParsedKepDocument(
         entry=entry,
         metadata=metadata,
         readme_bytes=readme,
+        kep_yaml_bytes=yaml_bytes,
         sections=sections,
         excluded_line_ranges=excluded,
     )

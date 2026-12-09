@@ -172,6 +172,7 @@ class ParsedKepDocument(FrozenModel):
     entry: FrozenDocumentEntry
     metadata: ParsedKepMetadata
     readme_bytes: bytes
+    kep_yaml_bytes: bytes
     sections: tuple[ParsedSection, ...]
     excluded_line_ranges: tuple[tuple[int, int], ...]
 
@@ -300,27 +301,42 @@ def _relation_ids(values: object) -> tuple[str, ...]:
     return tuple(ids)
 
 
-def read_frozen_document(
+def read_frozen_bytes(
     raw_root: Path, entry: FrozenDocumentEntry
-) -> tuple[bytes, ParsedKepMetadata]:
-    """Verify both Git blobs before using the YAML or parsing the README."""
+) -> tuple[bytes, bytes]:
+    """Read and verify both Git blobs before parsing either one."""
     root = raw_root.resolve(strict=True)
     entry = FrozenDocumentEntry.model_validate(entry)
     readme = _frozen_file(root, entry.file_path, entry.blob_sha)
     yaml_bytes = _frozen_file(root, entry.kep_yaml_path, entry.kep_yaml_blob_sha)
-    data = yaml.safe_load(yaml_bytes)
-    if not isinstance(data, dict) or str(data.get("kep-number")) != entry.kep_id:
-        raise ValueError(f"kep-number mismatch for {entry.doc_id}")
-    metadata = ParsedKepMetadata.model_validate(
-        {
-            "kep_id": entry.kep_id,
-            "title": data.get("title"),
-            "kep_status": data.get("status"),
-            "stage": data.get("stage"),
-            "latest_milestone": data.get("latest-milestone"),
-            "see_also": _relation_ids(data.get("see-also", [])),
-            "supersedes": _relation_ids(data.get("replaces", [])),
-            "superseded_by": _relation_ids(data.get("superseded-by", [])),
-        }
-    )
-    return readme, metadata
+    return readme, yaml_bytes
+
+
+def parse_kep_metadata(
+    entry: FrozenDocumentEntry, yaml_bytes: bytes
+) -> ParsedKepMetadata:
+    try:
+        data = yaml.safe_load(yaml_bytes)
+        if not isinstance(data, dict) or str(data.get("kep-number")) != entry.kep_id:
+            raise ValueError(f"kep-number mismatch for {entry.doc_id}")
+        return ParsedKepMetadata.model_validate(
+            {
+                "kep_id": entry.kep_id,
+                "title": data.get("title"),
+                "kep_status": data.get("status"),
+                "stage": data.get("stage"),
+                "latest_milestone": data.get("latest-milestone"),
+                "see_also": _relation_ids(data.get("see-also", [])),
+                "supersedes": _relation_ids(data.get("replaces", [])),
+                "superseded_by": _relation_ids(data.get("superseded-by", [])),
+            }
+        )
+    except (TypeError, yaml.YAMLError) as exc:
+        raise ValueError(f"invalid kep.yaml for {entry.doc_id}") from exc
+
+
+def read_frozen_document(
+    raw_root: Path, entry: FrozenDocumentEntry
+) -> tuple[bytes, ParsedKepMetadata]:
+    readme, yaml_bytes = read_frozen_bytes(raw_root, entry)
+    return readme, parse_kep_metadata(entry, yaml_bytes)

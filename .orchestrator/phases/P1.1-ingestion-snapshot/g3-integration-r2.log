@@ -1,0 +1,18 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 7 items
+
+tests/test_ingest_integration.py::test_g3_1_empty_database_native_coexistence_verification_and_repair PASSED [ 14%]
+tests/test_ingest_integration.py::test_g3_2_exact_replay_has_no_embedding_index_writes_or_new_generation PASSED [ 28%]
+tests/test_ingest_integration.py::test_g3_3_successor_closure_overlap_and_relational_constraints PASSED [ 42%]
+tests/test_ingest_integration.py::test_g3_4_disjoint_observations_vector_fidelity_and_concurrent_envelope PASSED [ 57%]
+tests/test_ingest_integration.py::test_g3_5_recovery_after_parsed_vendor_publish_partial_upsert_and_nonready PASSED [ 71%]
+tests/test_ingest_integration.py::test_g3_6_acl_fixed_domain_and_real_revocation_watermark PASSED [ 85%]
+tests/test_ingest_integration.py::test_g3_7_real_dense_and_bm25_filter_json_and_pg_exact_pairs PASSED [100%]
+
+======================== 7 passed in 655.16s (0:10:55) =========================

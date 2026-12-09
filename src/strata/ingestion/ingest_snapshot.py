@@ -25,11 +25,18 @@ from psycopg.conninfo import conninfo_to_dict
 from pymilvus import MilvusClient  # type: ignore[import-untyped]
 
 from strata.adapters.atlasrag_adapter import PROJECTION_FORMAT_VERSION, AtlasRagAdapter
-from strata.ingestion.kep_parser import CHUNKER_VERSION, PARSER_VERSION, parse_kep
+from strata.ingestion.kep_parser import (
+    CHUNKER_VERSION,
+    PARSER_VERSION,
+    parse_kep,
+    parse_sections,
+)
 from strata.models import (
     FrozenSnapshotManifest,
     IngestSnapshotResult,
     ParsedKepDocument,
+    git_blob_sha,
+    parse_kep_metadata,
 )
 
 
@@ -71,6 +78,16 @@ async def ingest_snapshot(
         declared.get(doc.entry.doc_id) != doc.entry for doc in documents
     ):
         raise ValueError("parsed documents must belong to the declared snapshot")
+    for doc in documents:
+        if git_blob_sha(doc.readme_bytes) != doc.entry.blob_sha:
+            raise ValueError(f"Git blob mismatch: {doc.entry.file_path}")
+        if git_blob_sha(doc.kep_yaml_bytes) != doc.entry.kep_yaml_blob_sha:
+            raise ValueError(f"Git blob mismatch: {doc.entry.kep_yaml_path}")
+        if (
+            doc.metadata != parse_kep_metadata(doc.entry, doc.kep_yaml_bytes)
+            or (doc.sections, doc.excluded_line_ranges) != parse_sections(doc.readme_bytes)
+        ):
+            raise ValueError(f"parsed KEP differs from frozen bytes: {doc.entry.doc_id}")
     observed = tuple(adapter.observation(manifest, doc) for doc in documents)
     await adapter.check_frozen(observed)
     reports = []

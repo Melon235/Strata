@@ -68,6 +68,7 @@ from atlasrag.services.sync.models import (
     GlobalSafetyResult,
     RecoveryBoundary,
     RecoveryTarget,
+    ServingSafety,
 )
 from atlasrag.services.sync.recovery import DocumentRecoveryService
 from atlasrag.services.sync.verification import (
@@ -169,6 +170,16 @@ async def _existing(
     if row is not None:
         match_frozen_observation(observation, row)
     return row
+
+
+async def _has_published(conn: AsyncConnection[DictRow], document_id: str) -> bool:
+    row = await (
+        await conn.execute(
+            "SELECT 1 FROM strata_observations WHERE physical_document_id=%s AND published LIMIT 1",
+            (document_id,),
+        )
+    ).fetchone()
+    return row is not None
 
 
 async def _lock_acl(conn: AsyncConnection[DictRow], doc_id: str) -> DictRow:
@@ -362,12 +373,10 @@ class AtlasRagAdapter:
             self._initialized = True
 
     @asynccontextmanager
-    async def _document_lock(
-        self, document_id: str
-    ) -> AsyncIterator[AsyncConnection[DictRow]]:
+    async def _kep_write_lock(self, doc_id: str) -> AsyncIterator[AsyncConnection[DictRow]]:
         # This dedicated session leaves the bounded vendor pool available for its
         # lease, canonical transaction and projection loader.
-        digest = hashlib.sha256(f"strata_doc_write:{document_id}".encode()).digest()
+        digest = hashlib.sha256(f"strata_kep_write:{doc_id}".encode()).digest()
         key = int.from_bytes(digest[:8], byteorder="big", signed=True)
         conn = await AsyncConnection.connect(
             self._dsn, row_factory=dict_row, autocommit=True
@@ -378,6 +387,18 @@ class AtlasRagAdapter:
         finally:
             # Closing also releases the lock after cancellation or driver errors.
             await settled_operation(conn.close())
+
+    async def _logical_doc_id(self, document_id: str) -> str:
+        async with _transaction(self.pool) as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT doc_id FROM strata_content_versions WHERE physical_document_id=%s",
+                    (document_id,),
+                )
+            ).fetchone()
+        if row is None:
+            raise CanonicalDataError
+        return row["doc_id"]
 
     def observation(
         self, manifest: FrozenSnapshotManifest, document: ParsedKepDocument
@@ -402,8 +423,7 @@ class AtlasRagAdapter:
         d, r = pending.physical_document_id, pending.physical_revision_id
         async with _transaction(self.pool) as conn:
             await _lock_acl(conn, pending.doc_id)
-            # The second check under the logical lock covers another physical version
-            # claiming the same frozen observation while materialization was in flight.
+            # Check the committed observation and overlaps before any vendor build.
             old = await _existing(conn, pending)
             if old is not None and (
                 old["published"]
@@ -464,19 +484,13 @@ class AtlasRagAdapter:
                     KEP_CLASSIFICATION,
                 ):
                     raise CanonicalDataError
-                if stored.current_revision_id not in (None, r):
-                    published = await (
-                        await conn.execute(
-                            "SELECT 1 FROM strata_observations WHERE physical_document_id=%s AND published LIMIT 1",
-                            (d,),
-                        )
-                    ).fetchone()
-                    if published is not None:
-                        raise ObservationConflict(
-                            "published revision requires an explicit rebuild"
-                        )
-                    if stored.acl_principals:
-                        raise CanonicalDataError
+                published = await _has_published(conn, d)
+                if not published and stored.acl_principals:
+                    raise CanonicalDataError
+                if published and stored.current_revision_id not in (None, r):
+                    raise ObservationConflict(
+                        "published revision requires an explicit rebuild"
+                    )
             if old is None:
                 fields = pending.model_dump(mode="json")
                 fields["valid_to_ts"] = pending.declared_valid_to_ts
@@ -957,7 +971,7 @@ class AtlasRagAdapter:
     ) -> IngestDocReport:
         await self.initialize()
         d, r = pending.physical_document_id, pending.physical_revision_id
-        async with self._document_lock(d) as lease:
+        async with self._kep_write_lock(pending.doc_id) as lease:
             async with _transaction(self.pool) as conn:
                 old = await _existing(conn, pending)
             if old is not None and old["published"]:
@@ -990,16 +1004,17 @@ class AtlasRagAdapter:
             try:
                 previous_d, envelope = await self._publish(pending)
             except ObservationConflict:
-                # A concurrent successor may have committed between staging
-                # and publication. Restore the authoritative envelope when
-                # the target already has a visible observation.
-                if await self._has_published(d):
+                # Restore the authoritative envelope on a failed publication
+                # when this physical version already has a visible observation.
+                async with _transaction(self.pool) as conn:
+                    published = await _has_published(conn, d)
+                if published:
                     await self._refresh_projection(d)
                 raise
             if envelope != staged_envelope:
                 await self._refresh_projection(d)
-        if previous_d is not None and previous_d != d:
-            await self.reconcile_envelope(previous_d)
+            if previous_d is not None and previous_d != d:
+                await self._refresh_projection(previous_d)
         return IngestDocReport(
             doc_id=pending.doc_id,
             observation_id=pending.observation_id,
@@ -1008,21 +1023,9 @@ class AtlasRagAdapter:
             reused=False,
         )
 
-    async def _has_published(self, document_id: str) -> bool:
-        async with _transaction(self.pool) as conn:
-            return (
-                await (
-                    await conn.execute(
-                        "SELECT 1 FROM strata_observations WHERE physical_document_id=%s AND published LIMIT 1",
-                        (document_id,),
-                    )
-                ).fetchone()
-                is not None
-            )
-
     async def verify(self) -> GlobalSafetyResult:
         await self.initialize()
-        return await GlobalKnowledgeVerificationService(
+        result = await GlobalKnowledgeVerificationService(
             self._uow,
             self.index,
             self.runtime,
@@ -1030,16 +1033,42 @@ class AtlasRagAdapter:
         ).verify(
             deletion_summary=DeletionSummary(), build_summary=BuildExecutionSummary()
         )
+        async with _transaction(self.pool) as conn:
+            missing_current = await (
+                await conn.execute(
+                    """
+                    SELECT DISTINCT o.physical_document_id, o.physical_revision_id
+                    FROM strata_observations AS o
+                    LEFT JOIN documents AS d ON d.document_id=o.physical_document_id
+                    WHERE o.published
+                      AND d.current_revision_id IS DISTINCT FROM o.physical_revision_id
+                    LIMIT 1
+                    """
+                )
+            ).fetchone()
+        if missing_current is None:
+            return result
+        return GlobalSafetyResult.model_validate(
+            {
+                **result.model_dump(),
+                "serving_safety": ServingSafety.UNSAFE_TO_SERVE,
+                "unsafe_reasons": tuple(
+                    sorted({*result.unsafe_reasons, "STRATA_PUBLISHED_CURRENT_MISMATCH"})
+                ),
+            }
+        )
 
     async def reconcile_envelope(self, document_id: str) -> None:
         """Resume a post-publication envelope correction without rebuilding vectors."""
         await self.initialize()
-        async with self._document_lock(document_id):
+        doc_id = await self._logical_doc_id(document_id)
+        async with self._kep_write_lock(doc_id):
             await self._refresh_projection(document_id)
 
     async def repair_current(self, document_id: str) -> CurrentRepairOutcome:
         await self.initialize()
-        async with self._document_lock(document_id):
+        doc_id = await self._logical_doc_id(document_id)
+        async with self._kep_write_lock(doc_id):
             return await CurrentIndexRepairService(
                 self._uow,
                 runtime=self.runtime,

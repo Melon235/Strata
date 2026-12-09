@@ -1,8 +1,10 @@
 """Frozen corpus checks for the Strata parser and AtlasRAG canonical boundary."""
 
+import re
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from atlasrag.domain.ingestion.chunks import ChunkType
@@ -21,10 +23,11 @@ from atlasrag.services.ingestion.validation import (
 )
 
 from strata.adapters.atlasrag_adapter import (
+    AtlasRagAdapter,
     ObservationConflict,
     match_frozen_observation,
 )
-from strata.ingestion.ingest_snapshot import load_snapshot
+from strata.ingestion.ingest_snapshot import ingest_snapshot, load_snapshot
 from strata.ingestion.kep_parser import (
     build_kep_chunks,
     canonical_kep_document,
@@ -47,7 +50,10 @@ def _section(document, path):
 
 
 def _slice(document, first, last):
-    return "\n".join(document.readme_bytes.decode().splitlines()[first - 1 : last])
+    lines = re.split(rb"\r\n|\r|\n", document.readme_bytes)
+    if lines[-1] == b"":
+        lines.pop()
+    return b"\n".join(lines[first - 1 : last]).decode()
 
 
 def _canonical(manifest, document):
@@ -204,6 +210,43 @@ def test_nested_blacklist_and_fenced_pseudo_headings():
     assert all("excluded" not in section.content for section in sections)
 
 
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"])
+def test_physical_line_anchors_preserve_unicode_separator(eol):
+    raw = eol.join(
+        (
+            b"# KEP",
+            b"",
+            b"## Summary",
+            "Retry\u2028budget caf\u00e9".encode(),
+            b"",
+            b"Keep the exception.",
+            b"Second line.",
+            b"",
+            b"",
+        )
+    )
+    # Count the physical LF bytes, then remove the CR from each CRLF boundary.
+    lines = [line.removesuffix(b"\r") for line in raw.split(b"\n")]
+    (section,), excluded = parse_sections(raw)
+    assert not excluded
+    assert (section.line_start, section.line_end) == (3, 7)
+    assert section.content == b"\n".join(lines[2:7]).decode()
+    assert "Retry\u2028budget caf\u00e9" in section.content
+
+    first, second = section.children
+    prefix = (b"\n".join(lines[2:5]) + b"\n").decode()
+    suffix = b"\n".join(lines[5:7]).decode()
+    assert (first.line_start, first.line_end) == (3, 4)
+    assert (second.line_start, second.line_end) == (6, 7)
+    assert (first.start_char, first.end_char) == (0, len(prefix))
+    assert (second.start_char, second.end_char) == (
+        len(prefix),
+        len(prefix) + len(suffix),
+    )
+    assert first.content == prefix == section.content[first.start_char : first.end_char]
+    assert second.content == suffix == section.content[second.start_char : second.end_char]
+
+
 @pytest.mark.parametrize("case", ["readme", "yaml", "swap", "escape"])
 def test_bad_frozen_input_rejected_before_canonical_construction(
     tmp_path, frozen, case
@@ -230,6 +273,45 @@ def test_bad_frozen_input_rejected_before_canonical_construction(
         ValueError, match="blob mismatch|kep-number mismatch|escapes raw_root"
     ):
         read_frozen_document(tmp_path, entry)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("readme", "Git blob mismatch: .*README.md"),
+        ("yaml", "Git blob mismatch: .*kep.yaml"),
+        ("metadata", "parsed KEP differs from frozen bytes"),
+        ("line_anchor", "parsed KEP differs from frozen bytes"),
+    ],
+)
+async def test_first_ingest_rejects_forged_document_before_adapter_work(
+    frozen, case, message
+):
+    manifest, parsed = frozen
+    doc = parsed["9901"]
+    if case == "readme":
+        changed = doc.model_copy(
+            update={"readme_bytes": doc.readme_bytes + b"\nmodified"}
+        )
+    elif case == "yaml":
+        raw_yaml = (ROOT / manifest.raw_root / doc.entry.kep_yaml_path).read_bytes()
+        changed = doc.model_copy(update={"kep_yaml_bytes": raw_yaml + b"\n# modified"})
+    elif case == "metadata":
+        changed = doc.model_copy(
+            update={"metadata": doc.metadata.model_copy(update={"title": "Modified"})}
+        )
+    else:
+        section, *sections = doc.sections
+        child, *children = section.children
+        modified = child.model_copy(update={"line_end": child.line_end + 1})
+        section = section.model_copy(update={"children": (modified, *children)})
+        changed = doc.model_copy(update={"sections": (section, *sections)})
+
+    adapter = Mock(spec=AtlasRagAdapter)
+    with pytest.raises(ValueError, match=message):
+        await ingest_snapshot(adapter, manifest, (parsed["3329"], changed))
+    assert adapter.mock_calls == []
 
 
 def test_observation_checks_immutable_metadata_even_after_closing(frozen):
