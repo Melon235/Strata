@@ -16,8 +16,9 @@ from atlasrag.domain.retrieval import (
     RetrievalCandidate,
 )
 from pydantic import ValidationError
+from test_personal_parser import doc
 
-from strata.ingestion.doc_parser import content_hash
+from strata.ingestion.doc_parser import content_hash, scan_documents
 from strata.models import (
     ChunkAnchor,
     EvidenceItem,
@@ -177,6 +178,45 @@ async def test_successor_walk_uses_current_terminal_and_caps_depth():
     )
     history = await answer(search, mode="history")
     assert history.evidences[0].doc_id == "a" and not history.evidences[0].is_current
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("old_path", "guide_path", "reference"),
+    [
+        ("old.md", "guide.md", "./new.md"),
+        ("adr/old.md", "adr/guide.md", "../new.md"),
+    ],
+)
+async def test_unresolved_relative_relationships_do_not_expand_matching_ids(
+    tmp_path, old_path, guide_path, reference
+):
+    doc(tmp_path, old_path, "Historical rule.", id="old", superseded_by=reference)
+    doc(tmp_path, guide_path, "Current reference.", id="guide", see_also=reference)
+    doc(tmp_path, "elsewhere.md", "Unrelated rule.", id="new.md")
+    published = {
+        parsed.metadata.doc_id: record(
+            parsed.metadata.doc_id, **parsed.metadata.model_dump()
+        )
+        for parsed in scan_documents(tmp_path).admitted
+    }
+    # A previously published ID in the now-reserved namespace must also be ignored.
+    published["./new.md"] = record("./new.md", file_path="legacy.md")
+    old, guide = published["old"], published["guide"]
+    assert old.superseded_by == guide.see_also == ("./new.md",)
+    assert old.doc_status == "superseded"
+
+    search = search_fixture(tuple(published.values()), (old,))
+    result = await answer(search)
+    assert result.status is StrataStatus.EXPIRED_OR_DRAFT_ONLY
+    assert result.evidences == ()
+    search.parents.assert_awaited_once()
+
+    search = search_fixture(tuple(published.values()), (guide,))
+    result = await answer(search)
+    assert result.status is StrataStatus.OK
+    assert [evidence.doc_id for evidence in result.evidences] == ["guide"]
+    search.parents.assert_awaited_once()
 
 
 def test_parent_budget_is_atomic_first_over_and_later_overflow():

@@ -125,9 +125,22 @@ class WorkspaceBinding:
 
     @classmethod
     def from_config(cls, config: StrataConfig) -> "WorkspaceBinding":
+        docs = config.docs_dir.resolve()
+        data = config.data_dir.resolve()
+        if docs.is_relative_to(data) or any(
+            directory.is_relative_to(docs)
+            and not any(
+                part.startswith(".") for part in directory.relative_to(docs).parts
+            )
+            for directory in (data, (data / "objects").resolve())
+        ):
+            raise ValueError(
+                "workspace directories overlap; set STRATA_DATA_DIR outside STRATA_DOCS_DIR "
+                "or use a hidden subdirectory such as .strata-data"
+            )
         return cls(
-            str(config.docs_dir.resolve()),
-            str(config.data_dir.resolve()),
+            str(docs),
+            str(data),
             milvus_endpoint(config.milvus_uri),
             config.milvus_collection,
         )

@@ -115,9 +115,11 @@ async def collection_nonempty(milvus: MilvusConnection) -> bool:
         return await anext(rows, None) is not None
 
 
-def validate_collection(*, bound: bool, published: bool, nonempty: bool) -> None:
-    if not bound and nonempty:
-        raise ValueError("a new workspace cannot adopt a nonempty Milvus collection")
+def validate_collection(*, has_docs: bool, published: bool, nonempty: bool) -> None:
+    if not has_docs and nonempty:
+        raise ValueError(
+            "a workspace without document records cannot adopt a nonempty Milvus collection"
+        )
     if published and not nonempty:
         raise ValueError(
             "published documents require their original Milvus collection; restore it or rebuild with an independent empty PG/Milvus workspace"
@@ -233,16 +235,16 @@ async def ingest(
     config: StrataConfig, *, no_sync: bool = False
 ) -> tuple[DocumentResult, ...]:
     async with ingest_lock(config.postgres_dsn):
+        binding = WorkspaceBinding.from_config(config)
         await migrate(config.postgres_dsn)
         async with AsyncExitStack() as resources:
             pool = await resources.enter_async_context(open_postgres(config))
             async with transaction(pool) as conn:
                 await apply_personal_schema(conn)
-            binding = WorkspaceBinding.from_config(config)
             catalog = PersonalCatalog(pool, binding)
             bound, previous = await catalog.snapshot()
             scan = await asyncio.to_thread(
-                scan_documents, config.docs_dir, config.exclude_globs
+                scan_documents, Path(binding.docs_root), config.exclude_globs
             )
             runtime = atlas_runtime(config)
             fingerprint = pipeline_fingerprint(runtime)
@@ -263,7 +265,7 @@ async def ingest(
                 )
             milvus = await resources.enter_async_context(open_milvus(config))
             validate_collection(
-                bound=bound is not None,
+                has_docs=bool(previous),
                 published=any(doc.published for doc in previous),
                 nonempty=await collection_nonempty(milvus),
             )

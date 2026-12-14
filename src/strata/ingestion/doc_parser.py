@@ -8,7 +8,7 @@ import posixpath
 import re
 import stat
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -44,6 +44,7 @@ from atlasrag.services.ingestion.validation import validate_chunk_set
 
 from strata.models import ChunkAnchor, DocStatus, DocumentMetadata, SectionRole
 from strata.paths import (
+    is_explicit_relative_path,
     matches_directory,
     matches_path,
     relative_path,
@@ -142,13 +143,15 @@ class ScanResult:
         parts = relative_path(path).split("/")
         if (
             path in self.skipped
+            or path in self.excluded
+            or _excluded(path, self.patterns)
             or any(item.metadata.file_path == path for item in self.admitted)
             or any(_default_skip(part) for part in parts[:-1])
             or any(
                 prefix in self.excluded
                 or _excluded(prefix, self.patterns)
                 or any(matches_directory(pattern, prefix) for pattern in self.patterns)
-                for prefix in ("/".join(parts[:i]) for i in range(1, len(parts) + 1))
+                for prefix in ("/".join(parts[:i]) for i in range(1, len(parts)))
             )
         ):
             return False
@@ -225,9 +228,35 @@ def _sections(
     return tuple(result)
 
 
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._checked_mappings: set[yaml.MappingNode] = set()
+
+    def flatten_mapping(self, node: yaml.MappingNode) -> None:
+        # Check explicit keys before SafeLoader applies merge precedence.
+        if node not in self._checked_mappings:
+            seen: set[object] = set()
+            for key_node, _ in node.value:
+                if key_node.tag == "tag:yaml.org,2002:merge":
+                    key = (key_node.tag,)
+                elif key_node.tag == "tag:yaml.org,2002:value":
+                    key = key_node.value
+                else:
+                    key = self.construct_object(key_node)
+                if isinstance(key, Hashable):
+                    if key in seen:
+                        raise ValueError(f"duplicate YAML key {key_node.value!r}")
+                    seen.add(key)
+            self._checked_mappings.add(node)
+        super().flatten_mapping(node)
+
+
 def _yaml_mapping(text: str, name: str) -> dict[str, object]:
     try:
-        value = yaml.safe_load(text)
+        value = yaml.load(text, Loader=_UniqueKeySafeLoader)
+    except ValueError as exc:
+        raise ValueError(f"{name}: {exc}") from exc
     except yaml.YAMLError as exc:
         raise ValueError(f"{name}: invalid YAML metadata") from exc
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
@@ -324,6 +353,8 @@ def _parse(root: Path, path: Path, raw: bytes) -> ParsedDocument:
         if kep_number is not None
         else _text(data.get("id", _id_for(PurePosixPath(rel))), "id")
     )
+    if is_explicit_relative_path(doc_id):
+        raise ValueError("id cannot start with './' or '../'")
     if (
         ("id" in data and len(doc_id) > 128)
         or doc_id != doc_id.strip()
@@ -382,10 +413,11 @@ def _resolve_relations(
             aliases.setdefault(number, set()).add(doc.metadata.doc_id)
 
     def resolve(source: str, target: str) -> str:
-        found = {target} if target in ids else set()
+        explicit_path = is_explicit_relative_path(target)
+        found = {target} if not explicit_path and target in ids else set()
         normalized = target
         number = _number(target)
-        if target.startswith(("./", "../")):
+        if explicit_path:
             normalized = relative_path(
                 posixpath.normpath(posixpath.join(posixpath.dirname(source), target))
             )
@@ -404,7 +436,7 @@ def _resolve_relations(
         if found:
             return next(iter(found))
         _LOG.warning("%s: unresolved relation %r", source, target)
-        return normalized
+        return f"./{normalized}" if explicit_path else normalized
 
     relations: tuple[Relation, ...] = ("see_also", "supersedes", "superseded_by")
     return tuple(

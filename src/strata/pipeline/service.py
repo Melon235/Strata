@@ -14,6 +14,7 @@ from strata.models import (
     StoredDocument,
     StrataStatus,
 )
+from strata.paths import is_explicit_relative_path
 from strata.pipeline.budget import assemble_atomic_budget
 from strata.pipeline.retrieval import PersonalSearch, RankedParent
 
@@ -30,7 +31,12 @@ def current_replacements(
     result = []
     while queue:
         target, depth = queue.popleft()
-        if depth > 5 or target in seen or target not in published:
+        if (
+            depth > 5
+            or is_explicit_relative_path(target)
+            or target in seen
+            or target not in published
+        ):
             continue
         seen.add(target)
         doc = published[target]
@@ -101,7 +107,9 @@ async def query(
         neighbors = tuple(
             visible[target]
             for target in related
-            if target in visible and (historical or visible[target].is_current)
+            if not is_explicit_relative_path(target)
+            and target in visible
+            and (historical or visible[target].is_current)
         )
         if neighbors:
             selected.extend(

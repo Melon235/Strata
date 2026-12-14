@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import gc
 import sys
-from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -25,16 +25,39 @@ if TYPE_CHECKING:
     from strata.pipeline.retrieval import PersonalSearch
 
 
+@contextmanager
+def _preserve_cancellation(
+    cancelled: asyncio.CancelledError | None, resource: str
+) -> Iterator[None]:
+    try:
+        yield
+    except (asyncio.CancelledError, Exception) as cleanup:
+        if cancelled is None:
+            raise
+        if cleanup is not cancelled:
+            cancelled.add_note(f"{resource} cleanup: {type(cleanup).__name__}")
+
+
 @asynccontextmanager
 async def resource_stack() -> AsyncIterator[AsyncExitStack]:
     stack = AsyncExitStack()
+    cancelled = None
     try:
         yield stack
+    except asyncio.CancelledError as exc:
+        cancelled = exc
+        raise
     finally:
         # The SDK also cancels through AnyIO scopes, which can interrupt
         # every await after the first cancellation.
-        with CancelScope(shield=True):
-            await stack.aclose()
+        with (
+            CancelScope(shield=True),
+            _preserve_cancellation(cancelled, "resource stack"),
+        ):
+            if cancelled is None:
+                await stack.aclose()
+            else:
+                await stack.__aexit__(type(cancelled), cancelled, cancelled.__traceback__)
 
 
 def atlas_runtime(config: StrataConfig) -> RuntimeConfig:
@@ -219,15 +242,20 @@ async def open_embedding(config: StrataConfig) -> AsyncIterator[QwenEmbeddingPro
     from atlasrag.providers.embedding.qwen import QwenEmbeddingProvider
 
     model = QwenEmbeddingProvider(device=config.embedding_device)
+    cancelled = None
     try:
         await model.initialize(allow_download=False)
         yield model
+    except asyncio.CancelledError as exc:
+        cancelled = exc
+        raise
     finally:
         # The pinned provider has no unload method. Discard the loaded state
         # even if an ingestion or retrieval caller still references the provider.
-        model._loaded = None
-        del model
-        _collect_model_memory()
+        with _preserve_cancellation(cancelled, "embedding"):
+            model._loaded = None
+            del model
+            _collect_model_memory()
 
 
 @asynccontextmanager
@@ -235,13 +263,18 @@ async def open_reranker(config: StrataConfig) -> AsyncIterator[BgeRerankerProvid
     from atlasrag.providers.reranker.bge import BgeRerankerProvider
 
     model = BgeRerankerProvider(device=config.reranker_device)
+    cancelled = None
     try:
         await model.initialize(allow_download=False)
         yield model
+    except asyncio.CancelledError as exc:
+        cancelled = exc
+        raise
     finally:
-        model._loaded = None
-        del model
-        _collect_model_memory()
+        with _preserve_cancellation(cancelled, "reranker"):
+            model._loaded = None
+            del model
+            _collect_model_memory()
 
 
 class PersonalRuntime:

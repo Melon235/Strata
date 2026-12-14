@@ -4,6 +4,10 @@ import re
 from functools import lru_cache
 
 
+def is_explicit_relative_path(value: str) -> bool:
+    return value.startswith(("./", "../"))
+
+
 def relative_path(value: str) -> str:
     if (
         "\\" in value

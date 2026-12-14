@@ -379,9 +379,10 @@ async def test_collection_checks_close_iterator_and_preserve_connection_error():
     assert await ingestion.collection_nonempty(full)
     assert closed == [True]
     with pytest.raises(ValueError, match="nonempty"):
-        ingestion.validate_collection(bound=False, published=False, nonempty=True)
+        ingestion.validate_collection(has_docs=False, published=False, nonempty=True)
     with pytest.raises(ValueError, match="original Milvus"):
-        ingestion.validate_collection(bound=True, published=True, nonempty=False)
+        ingestion.validate_collection(has_docs=True, published=True, nonempty=False)
+    ingestion.validate_collection(has_docs=True, published=False, nonempty=True)
 
 
 @pytest.mark.asyncio
@@ -431,47 +432,32 @@ async def test_binding_and_domain_share_one_transaction(prepared, monkeypatch):
         catalog.binding.check(WorkspaceBinding.from_config(StrataConfig()))
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failure",
-    [
-        "invalid-root",
-        "nonempty-on-first-bind",
-        "excluded-conflict",
-        "missing-published-index",
-    ],
-)
-async def test_preflight_finishes_before_binding_or_milvus_initialization(
-    prepared, monkeypatch, failure
-):
-    cfg, _, item = prepared
-    old = item.row.model_copy(update={"published": True})
-    first_bind = failure in {"invalid-root", "nonempty-on-first-bind"}
-    if failure == "invalid-root":
-        cfg = cfg.model_copy(update={"docs_dir": cfg.docs_dir / "missing"})
-    elif failure == "excluded-conflict":
-        doc(cfg.docs_dir, "new.md", "Conflicting design", id=old.doc_id)
-        cfg = cfg.model_copy(update={"exclude_globs": ("a.md",)})
-    bound = None if first_bind else WorkspaceBinding.from_config(cfg)
+@pytest.fixture
+def preflight_backends(monkeypatch):
     catalog = SimpleNamespace(
-        snapshot=AsyncMock(return_value=(bound, () if first_bind else (old,))),
+        snapshot=AsyncMock(),
         bind_first=AsyncMock(),
         hide=AsyncMock(),
         stage=AsyncMock(),
+        purge=AsyncMock(),
+        publish=AsyncMock(),
     )
-    index = SimpleNamespace(
-        iter_all_projection=index_rows(())
-        if failure == "missing-published-index"
-        else index_rows(tuple(item.projection.values())),
-        initialize=AsyncMock(),
+    backend = SimpleNamespace(
+        index=SimpleNamespace(
+            iter_all_projection=index_rows(()), initialize=AsyncMock()
+        ),
+        exists=AsyncMock(return_value=True),
     )
+    migrate = AsyncMock()
     events = []
 
     @asynccontextmanager
     async def lock(_):
         events.append("lock")
-        yield
-        events.append("unlock")
+        try:
+            yield
+        finally:
+            events.append("unlock")
 
     @asynccontextmanager
     async def pg(_):
@@ -480,13 +466,10 @@ async def test_preflight_finishes_before_binding_or_milvus_initialization(
     @asynccontextmanager
     async def milvus(_):
         events.append("probe")
-        yield SimpleNamespace(
-            index=index,
-            exists=AsyncMock(return_value=failure != "missing-published-index"),
-        )
+        yield backend
 
     monkeypatch.setattr(ingestion, "ingest_lock", lock)
-    monkeypatch.setattr(ingestion, "migrate", AsyncMock())
+    monkeypatch.setattr(ingestion, "migrate", migrate)
     monkeypatch.setattr(ingestion, "open_postgres", pg)
     monkeypatch.setattr(ingestion, "transaction", pg)
     monkeypatch.setattr(ingestion, "apply_personal_schema", AsyncMock())
@@ -497,12 +480,179 @@ async def test_preflight_finishes_before_binding_or_milvus_initialization(
         lambda: SimpleNamespace(qwen_input=len, bge_input=len),
     )
     monkeypatch.setattr(ingestion, "open_milvus", milvus)
+    return SimpleNamespace(
+        catalog=catalog, milvus=backend, migrate=migrate, events=events
+    )
+
+
+def assert_preflight_did_not_write(backends):
+    catalog = backends.catalog
+    for operation in (
+        catalog.bind_first,
+        catalog.hide,
+        catalog.stage,
+        catalog.purge,
+        catalog.publish,
+        backends.milvus.index.initialize,
+    ):
+        operation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "invalid-root",
+        "nonempty-on-first-bind",
+        "nonempty-after-empty-bind",
+        "excluded-conflict",
+        "missing-published-index",
+    ],
+)
+async def test_preflight_finishes_before_binding_or_milvus_initialization(
+    prepared, preflight_backends, failure
+):
+    cfg, _, item = prepared
+    old = item.row.model_copy(update={"published": True})
+    first_bind = failure in {"invalid-root", "nonempty-on-first-bind"}
+    if failure == "invalid-root":
+        cfg = cfg.model_copy(update={"docs_dir": cfg.docs_dir / "missing"})
+    elif failure == "excluded-conflict":
+        doc(cfg.docs_dir, "new.md", "Conflicting design", id=old.doc_id)
+        cfg = cfg.model_copy(update={"exclude_globs": ("a.md",)})
+    bound = None if first_bind else WorkspaceBinding.from_config(cfg)
+    rows = () if first_bind or failure == "nonempty-after-empty-bind" else (old,)
+    preflight_backends.catalog.snapshot.return_value = (bound, rows)
+    milvus = preflight_backends.milvus
+    if failure == "missing-published-index":
+        milvus.exists.return_value = False
+    else:
+        milvus.index.iter_all_projection = index_rows(tuple(item.projection.values()))
+
     with pytest.raises(FileNotFoundError if failure == "invalid-root" else ValueError):
         await ingestion.ingest(cfg)
-    assert events[0] == "lock"
-    assert ("probe" in events) == (failure != "invalid-root")
-    for call in (catalog.bind_first, catalog.hide, catalog.stage, index.initialize):
-        call.assert_not_awaited()
+    assert preflight_backends.events[0] == "lock"
+    assert ("probe" in preflight_backends.events) == (failure != "invalid-root")
+    assert_preflight_did_not_write(preflight_backends)
+    assert not cfg.data_dir.exists()
+
+
+@pytest.mark.parametrize(
+    ("docs", "data", "allowed"),
+    [
+        ("docs", "docs", False),
+        ("data/docs", "data", False),
+        ("docs", "docs/runtime", False),
+        (".", ".strata-data", True),
+        ("docs", "docs/nested/.strata-data", True),
+        ("docs", "runtime", True),
+    ],
+)
+def test_workspace_binding_resolves_safe_data_directories(
+    tmp_path, monkeypatch, docs, data, allowed
+):
+    monkeypatch.chdir(tmp_path)
+    config = StrataConfig(docs_dir=Path(docs), data_dir=Path(data))
+    if allowed:
+        binding = WorkspaceBinding.from_config(config)
+        assert (binding.docs_root, binding.data_dir) == (
+            str((tmp_path / docs).resolve()),
+            str((tmp_path / data).resolve()),
+        )
+    else:
+        with pytest.raises(ValueError, match="STRATA_DATA_DIR outside STRATA_DOCS_DIR"):
+            WorkspaceBinding.from_config(config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("link", ["none", "data", "objects"])
+async def test_ingest_rejects_materialized_copies_before_migration(
+    prepared, preflight_backends, link
+):
+    cfg, _, _ = prepared
+    visible = cfg.docs_dir / "runtime"
+    stale = write(visible, "objects/kept/doc.md", "Previously materialized Markdown.")
+    data = visible
+    if link == "data":
+        cfg.data_dir.symlink_to(visible, target_is_directory=True)
+        data = cfg.data_dir
+    elif link == "objects":
+        cfg.data_dir.mkdir()
+        (cfg.data_dir / "objects").symlink_to(
+            visible / "objects", target_is_directory=True
+        )
+        data = cfg.data_dir
+    cfg = cfg.model_copy(update={"data_dir": data})
+    with pytest.raises(ValueError, match="STRATA_DATA_DIR outside STRATA_DOCS_DIR"):
+        await ingestion.ingest(cfg)
+    preflight_backends.migrate.assert_not_awaited()
+    preflight_backends.catalog.snapshot.assert_not_awaited()
+    assert_preflight_did_not_write(preflight_backends)
+    assert stale.read_text() == "Previously materialized Markdown."
+
+
+@pytest.mark.asyncio
+async def test_pending_document_can_resume_with_nonempty_collection(
+    prepared, preflight_backends, monkeypatch
+):
+    cfg, _, item = prepared
+    preflight_backends.catalog.snapshot.return_value = (
+        WorkspaceBinding.from_config(cfg), (item.row,)
+    )
+    index = preflight_backends.milvus.index
+    index.iter_all_projection = index_rows(tuple(item.projection.values()))
+    run = AsyncMock(return_value=())
+    monkeypatch.setattr(ingestion.WorkspaceSync, "run", run)
+
+    await ingestion.ingest(cfg)
+
+    preflight_backends.catalog.bind_first.assert_not_awaited()
+    index.initialize.assert_awaited_once()
+    assert run.await_args.args[2] == (item.row,)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize(
+    ("tier", "key"),
+    [
+        ("frontmatter", "status"),
+        ("frontmatter", "superseded_by"),
+        ("kep", "status"),
+        ("kep", "superseded-by"),
+        ("kep", "superseded_by"),
+    ],
+)
+async def test_duplicate_yaml_keys_abort_the_batch_before_writes(
+    prepared, preflight_backends, tier, key, bound
+):
+    cfg, _, item = prepared
+    old = item.row.model_copy(update={"published": True})
+    (cfg.docs_dir / old.file_path).unlink()
+    preflight_backends.catalog.snapshot.return_value = (
+        WorkspaceBinding.from_config(cfg) if bound else None,
+        (old,) if bound else (),
+    )
+    write(cfg.docs_dir, "b.md", "An unrelated valid addition.")
+    duplicate = (
+        "status: null\nstatus: active\n"
+        if key == "status"
+        else f"{key}: [successor]\n{key}: []\n"
+    )
+    if tier == "kep":
+        name = "z-kep/kep.yaml"
+        write(cfg.docs_dir, "z-kep/README.md", "# Proposal\n")
+        write(cfg.docs_dir, name, f"kep-number: 42\n{duplicate}")
+    else:
+        name = "z.md"
+        write(cfg.docs_dir, name, f"---\n{duplicate}---\n# Proposal\n")
+
+    with pytest.raises(ValueError) as raised:
+        await ingestion.ingest(cfg)
+    assert name in str(raised.value)
+    assert f"duplicate YAML key {key!r}" in str(raised.value)
+    assert "probe" not in preflight_backends.events
+    assert_preflight_did_not_write(preflight_backends)
     assert not cfg.data_dir.exists()
 
 

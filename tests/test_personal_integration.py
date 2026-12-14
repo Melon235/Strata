@@ -454,6 +454,117 @@ async def test_bound_published_workspace_rejects_missing_or_empty_collection(wor
     assert await workspace.rows() == old
 
 
+async def test_visible_workspace_is_rejected_and_hidden_workspace_keeps_draft(
+    workspace,
+):
+    config = workspace.config
+    source, sidecar = _kep(config.docs_dir)
+    sidecar.write_text("kep-number: 101\nstatus: draft\n", encoding="utf-8")
+    visible = config.model_copy(update={"data_dir": config.docs_dir / "runtime"})
+    with pytest.raises(ValueError, match="STRATA_DATA_DIR outside STRATA_DOCS_DIR"):
+        await ingestion.ingest(visible)
+    binding = await workspace.sql("SELECT to_regclass('strata_personal_workspace') AS binding")
+    assert binding == [{"binding": None}]
+    assert await workspace.vectors() == () and not visible.data_dir.exists()
+
+    hidden = config.model_copy(
+        update={"data_dir": config.docs_dir / ".strata-data", "rerank_min_score": 0.0}
+    )
+    assert await _actions(hidden) == ["created"]
+    assert await _actions(hidden) == ["reused"]
+    (draft,) = await workspace.rows()
+    assert draft["published"] and draft["doc_status"] == "draft"
+    assert (draft["doc_id"], draft["file_path"]) == ("KEP-101", "kep/README.md")
+
+    async with live_http(hidden) as client:
+        answers = []
+        for request_id, args in enumerate(
+            (_QUESTION, _QUESTION | {"mode": "history"}), 1
+        ):
+            response = await client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json=rpc(
+                    "tools/call", request_id, tool_call("query_design_context", args)
+                ),
+            )
+            assert response.status_code == 200
+            answers.append(response.json()["result"]["structuredContent"])
+        assert answers[0] == {"status": "EXPIRED_OR_DRAFT_ONLY", "evidences": []}
+        assert answers[1]["status"] == "OK"
+        (historical,) = answers[1]["evidences"]
+        assert historical["file_path"] == "kep/README.md"
+        assert historical["content"] == source.read_text().rstrip("\n")
+
+
+async def test_bound_empty_workspace_rejects_collection_filled_by_other_database(
+    workspace,
+):
+    first = workspace.config
+    assert await _actions(first) == []
+    assert await workspace.sql("SELECT docs_root FROM strata_personal_workspace") == [
+        {"docs_root": str(first.docs_dir.resolve())}
+    ]
+    async with open_milvus(first) as milvus:
+        assert await milvus.exists()
+    assert await workspace.rows() == [] and await workspace.vectors() == ()
+
+    async with new_database(workspace.admin_dsn) as dsn:
+        other = first.model_copy(
+            update={
+                "postgres_dsn": dsn,
+                "docs_dir": first.docs_dir.with_name("other-docs"),
+                "data_dir": first.data_dir.with_name("other-data"),
+            }
+        )
+        write(other.docs_dir, "intro.md", "Project B publication.")
+        assert await _actions(other) == ["created"]
+        original = await workspace.rows(config=other)
+        (published,) = original
+        vectors = await workspace.vectors()
+        assert published["published"] and vectors
+        assert {(row.document_id, row.revision_id) for row in vectors} == {
+            _pair(published)
+        }
+
+        write(first.docs_dir, "intro.md", "Different Project A publication.")
+        with pytest.raises(ValueError, match="nonempty Milvus collection"):
+            await ingestion.ingest(first)
+
+        assert await workspace.rows() == [] and not first.data_dir.exists()
+        assert await workspace.rows(config=other) == original
+        assert await workspace.vectors() == vectors
+
+
+@pytest.mark.usefixtures("reuse_ingestion_embedding")
+async def test_deleted_test_plan_file_is_cleaned_but_excluded_directory_is_protected(
+    workspace,
+):
+    config = workspace.config
+    top = write(config.docs_dir, "adr/test-plan.md", "Top-level test plan.")
+    nested = write(config.docs_dir, "adr/test-plan/x.md", "Directory test plan.")
+    assert await _actions(config) == ["created", "created"]
+    rows = {row["file_path"]: row for row in await workspace.rows()}
+    assert rows.keys() == {"adr/test-plan.md", "adr/test-plan/x.md"}
+    top_row = rows["adr/test-plan.md"]
+    nested_row = rows["adr/test-plan/x.md"]
+    top_d, _ = _pair(top_row)
+    nested_d, _ = _pair(nested_row)
+    assert await workspace.vectors(top_d)
+    preserved = await workspace.vectors(nested_d)
+    assert preserved
+
+    top.unlink()
+    nested.unlink()
+    exclude_directory = config.model_copy(update={"exclude_globs": ("**/test*/",)})
+    assert await _actions(exclude_directory) == ["deleted"]
+    assert await workspace.rows() == [nested_row]
+    assert await workspace.vectors(top_d) == ()
+    assert await workspace.vectors(nested_d) == preserved
+    assert not (config.data_dir / object_path(top_row["file_path"])).exists()
+    assert (config.data_dir / object_path(nested_row["file_path"])).is_file()
+
+
 @asynccontextmanager
 async def live_http(config):
     app = create_http_app(config)

@@ -12,15 +12,16 @@ Strata Personal 为本地 Coding Agent 检索 Markdown、ADR、RFC 和 KEP。两
 2. 选择项目的 Markdown 根目录并同步。`ingest` 自动迁移当前 PG 库，更新新旧修订并清理确认删除的文档。
    ```bash
    export STRATA_DOCS_DIR=/absolute/path/to/project/docs
+   export STRATA_DATA_DIR=/absolute/path/to/project/.strata-data
    HF_HUB_OFFLINE=1 .venv/bin/strata ingest
    .venv/bin/strata status --json
    ```
-3. 选择一种传输方式。HTTP 在启动时加载模型，stdio 在首个探针时连接 PG，首个查询时再连接 Milvus 并加载模型。
+3. 沿用第 2 步的路径选择传输方式。HTTP 在启动时加载模型，stdio 在首个探针时连接 PG，首个查询时再连接 Milvus 并加载模型。
    ```bash
    HF_HUB_OFFLINE=1 .venv/bin/strata serve --transport http
    ```
 
-以上 CLI 调用也可使用 `.venv/bin/python -m strata`。除 `STRATA_DOCS_DIR` 外，默认配置可直接连接本机 Compose 提供的服务。
+以上 CLI 调用也可使用 `.venv/bin/python -m strata`。PG 和 Milvus 默认连接本机 Compose 提供的服务。已绑定的工作区需沿用最初绑定的 `STRATA_DOCS_DIR` 和 `STRATA_DATA_DIR` 绝对路径，切换到 stdio 时将同样的路径填入 Codex 配置。
 
 ### 硬件与模型
 

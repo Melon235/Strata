@@ -187,6 +187,104 @@ async def test_model_contexts_release_cuda_cache_without_importing_torch(
     assert release.call_count == (4 if cuda_available else 0)
 
 
+@pytest.mark.asyncio
+async def test_cancelled_query_preserves_cancellation_through_cleanup_failures(monkeypatch):
+    from atlasrag.providers.embedding.qwen import QwenEmbeddingProvider
+    from atlasrag.providers.reranker.bge import BgeRerankerProvider
+
+    from strata.pipeline import budget, retrieval
+
+    started = asyncio.Event()
+    cancellations = []
+    models = []
+    closed = []
+    fail_cleanup = True
+
+    async def init_embedding(provider, *, allow_download):
+        provider._loaded = object()
+        models.append(("embedding", provider))
+
+    async def init_reranker(provider, *, allow_download):
+        provider._loaded = object()
+        models.append(("reranker", provider))
+        if not started.is_set():
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError as exc:
+                cancellations.append(exc)
+                raise
+
+    def empty_cache():
+        name, provider = models.pop()
+        assert provider._loaded is None
+        closed.append(name)
+        if fail_cleanup:
+            raise RuntimeError("CUDA cache release failed")
+
+    @asynccontextmanager
+    async def milvus(_config):
+        try:
+            yield SimpleNamespace(index=SimpleNamespace(health=AsyncMock()))
+        finally:
+            await asyncio.sleep(0)
+            closed.append("milvus")
+            if fail_cleanup:
+                raise OSError("Milvus close failed")
+
+    cuda = SimpleNamespace(is_available=lambda: True, empty_cache=empty_cache)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    monkeypatch.setattr(QwenEmbeddingProvider, "initialize", init_embedding)
+    monkeypatch.setattr(BgeRerankerProvider, "initialize", init_reranker)
+    monkeypatch.setattr(runtime, "open_milvus", milvus)
+    monkeypatch.setattr(budget, "load_tokenizers", object)
+    search = object()
+    monkeypatch.setattr(retrieval, "PersonalSearch", Mock(return_value=search))
+
+    async with runtime.resource_stack() as resources:
+        personal = runtime.PersonalRuntime(StrataConfig(), resources)
+        catalog = SimpleNamespace(require_binding=AsyncMock())
+        monkeypatch.setattr(personal, "postgres", AsyncMock(return_value=catalog))
+
+        task = asyncio.create_task(personal.query())
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel("cancel first query")
+        with pytest.raises(asyncio.CancelledError, match="cancel first query") as raised:
+            await task
+        assert raised.value is cancellations[0] and task.cancelled()
+        assert set(raised.value.__notes__) == {
+            "reranker cleanup: RuntimeError",
+            "embedding cleanup: RuntimeError",
+            "resource stack cleanup: OSError",
+        }
+        assert not models and closed == ["reranker", "embedding", "milvus"]
+
+        fail_cleanup = False
+        assert await personal.query() is search
+        assert await personal.query() is search
+        assert catalog.require_binding.await_count == 2
+
+    assert not models and closed == ["reranker", "embedding", "milvus"] * 2
+
+
+@pytest.mark.asyncio
+async def test_normal_resource_exit_propagates_failure_after_remaining_cleanup():
+    closed = []
+    failure = OSError("close failed")
+
+    def fail_to_close():
+        closed.append("broken resource")
+        raise failure
+
+    with pytest.raises(OSError) as raised:
+        async with runtime.resource_stack() as resources:
+            resources.callback(closed.append, "older resource")
+            resources.callback(fail_to_close)
+
+    assert raised.value is failure
+    assert closed == ["broken resource", "older resource"]
+
+
 def test_compose_is_four_services_on_loopback_and_has_no_required_environment():
     compose = (ROOT / "deploy/docker-compose.yml").read_text(encoding="utf-8")
     value = yaml.safe_load(compose)
@@ -288,9 +386,10 @@ def test_real_http_sdk_no_auth_strict_arguments_limits_and_ipv6(monkeypatch):
 _CHILD = r"""
 import asyncio
 import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 from anyio import CancelScope
 from strata import runtime
@@ -369,9 +468,16 @@ async def reranker(_config):
             await asyncio.sleep(0)
             event("bge-")
 
-from strata.pipeline import budget, retrieval, service
-budget.load_tokenizers = lambda: object()
+from strata.pipeline import budget
+
+# This lifecycle fixture uses a stub search and needs no PyMilvus imports.
+retrieval = ModuleType("strata.pipeline.retrieval")
 retrieval.PersonalSearch = lambda *args: object()
+retrieval.RankedParent = object
+sys.modules[retrieval.__name__] = retrieval
+
+from strata.pipeline import service
+budget.load_tokenizers = lambda: object()
 async def query(search, request, **config):
     from strata.models import QueryDesignContextResponse, StrataStatus
     event("query")

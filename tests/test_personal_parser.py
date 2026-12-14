@@ -157,6 +157,18 @@ def test_invalid_frontmatter_is_rejected(tmp_path, front):
         scan_documents(tmp_path)
 
 
+def test_yaml_merges_preserve_explicit_override_precedence(tmp_path):
+    write(
+        tmp_path,
+        "guide.md",
+        "---\ndefaults: &defaults {status: draft}\n"
+        "accepted: &accepted {<<: *defaults, status: active}\n"
+        "<<: *accepted\n---\n# Guide\n",
+    )
+    (parsed,) = scan_documents(tmp_path).admitted
+    assert parsed.metadata.is_current
+
+
 def test_replaces_and_superseded_by_have_distinct_directions(tmp_path, caplog):
     write(tmp_path, "old/README.md", "Historical rule.\n")
     write(
@@ -206,6 +218,13 @@ def test_ambiguous_and_outside_relations_fail(tmp_path):
         scan_documents(tmp_path)
 
 
+@pytest.mark.parametrize("doc_id", ["./new.md", "../new.md"])
+def test_document_id_cannot_use_the_relative_path_namespace(tmp_path, doc_id):
+    doc(tmp_path, "other.md", "Unrelated design.", id=doc_id)
+    with pytest.raises(ValueError, match="id cannot start"):
+        scan_documents(tmp_path)
+
+
 @pytest.mark.parametrize("sidecar", [False, True])
 def test_resolved_markdown_and_sidecar_cannot_escape_root(tmp_path, sidecar):
     root = tmp_path / "docs"
@@ -251,6 +270,22 @@ def test_scan_failure_and_confirmed_missing_protection(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         scan_documents(tmp_path / "docs", ("excluded/",))
     assert len(scan_documents(tmp_path / "docs", ("excluded/", "sub/")).admitted) == 2
+
+
+def test_directory_excludes_protect_only_missing_paths_with_a_matching_ancestor(
+    tmp_path,
+):
+    top = "adr/test-plan.md"
+    nested = "adr/test-plan/x.md"
+    write(tmp_path, top, "Plan file").unlink()
+    write(tmp_path, nested, "Plan folder entry").unlink()
+
+    scan = scan_documents(tmp_path, ("**/test*/",))
+
+    assert scan.excluded == {"adr/test-plan"}
+    assert scan.confirmed_missing(top)
+    assert not scan.confirmed_missing(nested)
+    assert not scan.confirmed_missing("adr/test-removed/x.md")
 
 
 def test_materialized_stem_and_titles_are_separate(tmp_path):
