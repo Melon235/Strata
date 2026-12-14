@@ -537,6 +537,65 @@ async def test_preflight_finishes_before_binding_or_milvus_initialization(
     assert not cfg.data_dir.exists()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_bound", [False, True], ids=["first-bind", "bound"])
+async def test_ingest_rejects_missing_component_before_dotdot(
+    prepared, preflight_backends, monkeypatch, already_bound
+):
+    cfg, _, item = prepared
+    (cfg.docs_dir / item.row.file_path).unlink()
+    binding = WorkspaceBinding.from_config(cfg)
+    if already_bound:
+        published = item.row.model_copy(update={"published": True})
+        preflight_backends.catalog.snapshot.return_value = (binding, (published,))
+        preflight_backends.milvus.index.iter_all_projection = index_rows(
+            tuple(item.projection.values())
+        )
+    else:
+        preflight_backends.catalog.snapshot.return_value = (None, ())
+    invalid_root = cfg.docs_dir.parent / "missing" / ".." / cfg.docs_dir.name
+    cfg = cfg.model_copy(update={"docs_dir": invalid_root})
+    assert WorkspaceBinding.from_config(cfg) == binding
+    delete = AsyncMock()
+    monkeypatch.setattr(ingestion.WorkspaceSync, "delete", delete)
+
+    with pytest.raises(FileNotFoundError, match="missing"):
+        await ingestion.ingest(cfg)
+
+    assert preflight_backends.events == ["lock", "unlock"]
+    assert_preflight_did_not_write(preflight_backends)
+    delete.assert_not_awaited()
+    assert not cfg.data_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_ingest_rejects_scan_root_changed_after_binding_check(
+    prepared, preflight_backends, monkeypatch
+):
+    cfg, _, _ = prepared
+    alias = cfg.docs_dir.with_name("docs-link")
+    alias.symlink_to(cfg.docs_dir, target_is_directory=True)
+    other = cfg.docs_dir.with_name("other-docs")
+    write(other, "b.md", "A different source.")
+    cfg = cfg.model_copy(update={"docs_dir": alias})
+
+    def retarget_alias():
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+        return None, ()
+
+    preflight_backends.catalog.snapshot.side_effect = retarget_alias
+    prepare = Mock(side_effect=AssertionError("documents must not be prepared"))
+    monkeypatch.setattr(ingestion, "prepare_document", prepare)
+
+    with pytest.raises(ValueError, match="document root changed"):
+        await ingestion.ingest(cfg)
+
+    prepare.assert_not_called()
+    assert preflight_backends.events == ["lock", "unlock"]
+    assert_preflight_did_not_write(preflight_backends)
+
+
 @pytest.mark.parametrize(
     ("docs", "data", "allowed"),
     [

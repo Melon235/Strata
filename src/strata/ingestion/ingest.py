@@ -244,8 +244,12 @@ async def ingest(
             catalog = PersonalCatalog(pool, binding)
             bound, previous = await catalog.snapshot()
             scan = await asyncio.to_thread(
-                scan_documents, Path(binding.docs_root), config.exclude_globs
+                scan_documents, config.docs_dir, config.exclude_globs
             )
+            if scan.root != Path(binding.docs_root):
+                raise ValueError(
+                    "document root changed between the workspace binding check and scan"
+                )
             runtime = atlas_runtime(config)
             fingerprint = pipeline_fingerprint(runtime)
             prepared: tuple[PreparedDocument, ...] = ()
