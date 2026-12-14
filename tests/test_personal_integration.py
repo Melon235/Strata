@@ -511,28 +511,7 @@ async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
     raw = path.read_text()
     assert raw.splitlines()[4] == "# Retry policy"
     await ingestion.ingest(cfg)
-    async with live_http(cfg) as client:
-        assert (await client.get("/healthz")).status_code == 200
-        for name, args in (
-            ("probe_design_constraints", _PATHS),
-            ("query_design_context", _QUESTION),
-        ):
-            response = await client.post(
-                "/mcp",
-                headers={"Accept": "application/json, text/event-stream"},
-                json=rpc("tools/call", 1, tool_call(name, args)),
-            )
-            assert response.status_code == 200
-            result = response.json()["result"]["structuredContent"]
-            if name == "probe_design_constraints":
-                assert result["constraints"][0]["doc_id"] == "retry"
-            else:
-                _assert_citation(result)
-                assert (
-                    result["evidences"][0]["content_sha256"]
-                    == sha256(path.read_bytes()).hexdigest()
-                )
-    # Ingestion and HTTP own separate model contexts that have both exited.
+    # Let the child release its memory before loading the parent's HTTP models.
     async with stdio_process(
         "-m",
         "strata",
@@ -562,6 +541,27 @@ async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
             result["evidences"][0]["content_sha256"]
             == sha256(path.read_bytes()).hexdigest()
         )
+    async with live_http(cfg) as client:
+        assert (await client.get("/healthz")).status_code == 200
+        for name, args in (
+            ("probe_design_constraints", _PATHS),
+            ("query_design_context", _QUESTION),
+        ):
+            response = await client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json=rpc("tools/call", 1, tool_call(name, args)),
+            )
+            assert response.status_code == 200
+            result = response.json()["result"]["structuredContent"]
+            if name == "probe_design_constraints":
+                assert result["constraints"][0]["doc_id"] == "retry"
+            else:
+                _assert_citation(result)
+                assert (
+                    result["evidences"][0]["content_sha256"]
+                    == sha256(path.read_bytes()).hexdigest()
+                )
 
 
 @pytest.fixture

@@ -41,21 +41,21 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--eager-load",
         action="store_true",
-        help="initialize providers at HTTP startup (HTTP default)",
+        help="initialize providers at startup (enabled by default for HTTP)",
     )
     return parser
 
 
-def _serve(config: StrataConfig, transport: str) -> None:
+def _serve(config: StrataConfig, transport: str, *, eager: bool) -> None:
     from strata.mcp_server import create_http_app, create_server
 
     if transport == "stdio":
-        create_server(config).run(transport="stdio")
+        create_server(config, eager=eager).run(transport="stdio")
         return
     import uvicorn
 
     uvicorn.run(
-        create_http_app(config),
+        create_http_app(config, eager=eager),
         host=config.mcp_host,
         port=config.mcp_port,
         lifespan="on",
@@ -77,12 +77,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
     try:
         if args.command == "serve":
-            if args.transport == "stdio" and args.eager_load:
-                parser.error("--eager-load applies to HTTP; stdio starts lazily")
             config = load_config(
                 mcp_host=args.host, mcp_port=args.port, probe_map_path=args.probe_map
             )
-            _serve(config, args.transport)
+            eager = args.eager_load or args.transport == "http"
+            _serve(config, args.transport, eager=eager)
             return 0
 
         from strata.ingestion.ingest import ingest, status

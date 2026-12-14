@@ -1,5 +1,6 @@
 import asyncio
 import builtins
+import ctypes
 import json
 import os
 import signal
@@ -8,7 +9,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 import yaml
@@ -57,6 +58,73 @@ def test_ipv6_loopback_and_cuda_contract():
 
     with pytest.raises(ValidationError, match="requires a CUDA"):
         StrataConfig(reranker_device="cpu")
+
+
+@pytest.mark.parametrize(
+    ("transport", "flags", "eager"),
+    [
+        ("stdio", [], False),
+        ("stdio", ["--eager-load"], True),
+        ("http", [], True),
+    ],
+)
+def test_cli_passes_eager_to_transport(monkeypatch, transport, flags, eager):
+    import uvicorn
+
+    from strata import cli, mcp_server
+
+    config = StrataConfig()
+    monkeypatch.setattr(cli, "os", SimpleNamespace(environ={}))
+    monkeypatch.setattr(cli, "load_config", Mock(return_value=config))
+    create_server = Mock()
+    create_http_app = Mock()
+    run_http = Mock()
+    monkeypatch.setattr(mcp_server, "create_server", create_server)
+    monkeypatch.setattr(mcp_server, "create_http_app", create_http_app)
+    monkeypatch.setattr(uvicorn, "run", run_http)
+
+    assert cli.main(["serve", "--transport", transport, *flags]) == 0
+    if transport == "stdio":
+        create_server.assert_called_once_with(config, eager=eager)
+        create_server.return_value.run.assert_called_once_with(transport="stdio")
+        create_http_app.assert_not_called()
+    else:
+        create_http_app.assert_called_once_with(config, eager=eager)
+        assert run_http.call_args.args == (create_http_app.return_value,)
+        create_server.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("platform", "has_trim", "load_error"),
+    [
+        pytest.param("linux", True, None, id="glibc"),
+        pytest.param("linux", False, OSError, id="missing-libc"),
+        pytest.param("linux", False, None, id="missing-symbol"),
+        pytest.param("darwin", False, None, id="non-linux"),
+    ],
+)
+def test_collect_model_memory_trims_when_available(
+    monkeypatch, platform, has_trim, load_error
+):
+    events = Mock()
+    events.load_libc.side_effect = load_error
+    events.load_libc.return_value = (
+        SimpleNamespace(malloc_trim=events.trim) if has_trim else object()
+    )
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(ctypes, "CDLL", events.load_libc)
+    monkeypatch.setattr(runtime.gc, "collect", events.collect)
+    cuda = SimpleNamespace(is_available=lambda: True, empty_cache=events.empty_cache)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+
+    runtime._collect_model_memory()
+
+    expected = [call.collect(), call.empty_cache()]
+    if platform == "linux":
+        expected.append(call.load_libc("libc.so.6"))
+    if has_trim:
+        expected.append(call.trim(0))
+    assert events.mock_calls == expected
 
 
 @pytest.mark.asyncio
