@@ -1,0 +1,156 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 1 item
+
+tests/test_personal_integration.py::test_live_http_and_unassisted_stdio_cite_frozen_bytes FAILED [100%]
+
+=================================== FAILURES ===================================
+____________ test_live_http_and_unassisted_stdio_cite_frozen_bytes _____________
+
+environ = {'STRATA_DATA_DIR': '/tmp/pytest-of-melon/pytest-206/test_live_http_and_unassisted_0/workspace-data', 'STRATA_DOCS_DIR...'STRATA_EMBEDDING_DEVICE': 'cuda', 'STRATA_MILVUS_COLLECTION': 'strata_personal_4f5c7ef51183483a83eb5ace17de71db', ...}
+arguments = ('-m', 'strata', 'serve', '--transport', 'stdio')
+env = {'AGY_REQUIRE_AUTHENTICATED_UI_BOOTSTRAP': '1', 'ANTIGRAVITY_AGENT': '1', 'ANTIGRAVITY_AGENTAPI_EXE': '/home/melon/.antigravity-server/bin/2.39.0/language_server', 'ANTIGRAVITY_APP_DATA_DIR': '/home/melon/.gemini/antigravity', ...}
+
+    @asynccontextmanager
+    async def stdio_process(*arguments, environ=None):
+        env = (
+            os.environ
+            | {"HF_HUB_OFFLINE": "1", "PYTHONPATH": str(ROOT / "src")}
+            | (environ or {})
+        )
+        if arguments[0] == "-c":
+            bootstrap = (
+                "import sys\n"
+                f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+                "from conftest import enable_sandbox_asyncio\n"
+                "enable_sandbox_asyncio()\n"
+            )
+            arguments = ("-c", bootstrap + arguments[1], *arguments[2:])
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            *arguments,
+            cwd=ROOT,
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        failure = None
+        try:
+            yield process
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            stderr = b""
+            try:
+                process.stdin.close()
+                capture = asyncio.create_task(process.communicate())
+                try:
+                    async with asyncio.timeout(_STDIO_EOF_TIMEOUT):
+>                       stdout, stderr = await asyncio.shield(capture)
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E                       asyncio.exceptions.CancelledError
+
+tests/test_personal_mcp.py:361: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+workspace = <test_personal_integration.Workspace object at 0x7d4005513490>
+
+    async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
+        cfg = workspace.config.model_copy(update={"rerank_min_score": 0.0})
+        path = write(
+            cfg.docs_dir,
+            "retry.md",
+            "---\nid: retry\napplies_to: [src/retry/]\n---\n" + _SOURCE,
+        )
+        # Two YAML keys plus the two delimiters precede the document body.
+        raw = path.read_text()
+        assert raw.splitlines()[4] == "# Retry policy"
+        await ingestion.ingest(cfg)
+        async with live_http(cfg) as client:
+            assert (await client.get("/healthz")).status_code == 200
+            for name, args in (
+                ("probe_design_constraints", _PATHS),
+                ("query_design_context", _QUESTION),
+            ):
+                response = await client.post(
+                    "/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json=rpc("tools/call", 1, tool_call(name, args)),
+                )
+                assert response.status_code == 200
+                result = response.json()["result"]["structuredContent"]
+                if name == "probe_design_constraints":
+                    assert result["constraints"][0]["doc_id"] == "retry"
+                else:
+                    _assert_citation(result)
+                    assert (
+                        result["evidences"][0]["content_sha256"]
+                        == sha256(path.read_bytes()).hexdigest()
+                    )
+        # Ingestion and HTTP own separate model contexts that have both exited.
+>       async with stdio_process(
+            "-m",
+            "strata",
+            "serve",
+            "--transport",
+            "stdio",
+            environ={
+                "STRATA_DOCS_DIR": str(cfg.docs_dir),
+                "STRATA_DATA_DIR": str(cfg.data_dir),
+                "STRATA_POSTGRES_DSN": cfg.postgres_dsn,
+                "STRATA_MILVUS_URI": cfg.milvus_uri,
+                "STRATA_MILVUS_COLLECTION": cfg.milvus_collection,
+                "STRATA_RERANK_MIN_SCORE": "0",
+                "STRATA_EMBEDDING_DEVICE": cfg.embedding_device,
+                "STRATA_RERANKER_DEVICE": cfg.reranker_device,
+            },
+        ) as process:
+
+tests/test_personal_integration.py:536: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/contextlib.py:217: in __aexit__
+    await anext(self.gen)
+tests/test_personal_mcp.py:360: in stdio_process
+    async with asyncio.timeout(_STDIO_EOF_TIMEOUT):
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <Timeout [expired]>
+exc_type = <class 'asyncio.exceptions.CancelledError'>
+exc_val = CancelledError(), exc_tb = <traceback object at 0x7d3fe01a6a40>
+
+    async def __aexit__(
+        self,
+        exc_type: Optional[Type[BaseException]],
+        exc_val: Optional[BaseException],
+        exc_tb: Optional[TracebackType],
+    ) -> Optional[bool]:
+        assert self._state in (_State.ENTERED, _State.EXPIRING)
+    
+        if self._timeout_handler is not None:
+            self._timeout_handler.cancel()
+            self._timeout_handler = None
+    
+        if self._state is _State.EXPIRING:
+            self._state = _State.EXPIRED
+    
+            if self._task.uncancel() <= self._cancelling and exc_type is exceptions.CancelledError:
+                # Since there are no new cancel requests, we're
+                # handling this.
+>               raise TimeoutError from exc_val
+E               TimeoutError
+E               Sent SIGKILL to the stdio server during teardown
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/timeouts.py:115: TimeoutError
+----------------------------- Captured stderr call -----------------------------
+Loading weights:   0%|          | 0/310 [00:00<?, ?it/s]Loading weights:   0%|          | 1/310 [00:00<01:47,  2.89it/s]Loading weights:  40%|████      | 125/310 [00:00<00:00, 363.38it/s]Loading weights:  64%|██████▍   | 198/310 [00:00<00:00, 303.68it/s]Loading weights:  81%|████████  | 250/310 [00:01<00:00, 229.69it/s]Loading weights:  93%|█████████▎| 287/310 [00:01<00:00, 237.83it/s]Loading weights: 100%|██████████| 310/310 [00:01<00:00, 235.93it/s]
+Loading weights:   0%|          | 0/310 [00:00<?, ?it/s]Loading weights:   0%|          | 1/310 [00:00<01:34,  3.26it/s]Loading weights:  27%|██▋       | 85/310 [00:00<00:00, 267.05it/s]Loading weights:  43%|████▎     | 134/310 [00:00<00:00, 223.81it/s]Loading weights:  55%|█████▍    | 169/310 [00:00<00:00, 168.13it/s]Loading weights:  64%|██████▍   | 198/310 [00:01<00:00, 187.16it/s]Loading weights:  72%|███████▏  | 224/310 [00:01<00:00, 201.43it/s]Loading weights:  81%|████████  | 250/310 [00:01<00:00, 157.56it/s]Loading weights:  88%|████████▊ | 272/310 [00:01<00:00, 165.05it/s]Loading weights:  95%|█████████▍| 294/310 [00:01<00:00, 174.58it/s]Loading weights: 100%|██████████| 310/310 [00:01<00:00, 183.03it/s]
+Loading weights:   0%|          | 0/393 [00:00<?, ?it/s]Loading weights:   2%|▏         | 9/393 [00:01<00:44,  8.61it/s]Loading weights:  32%|███▏      | 125/393 [00:01<00:01, 145.72it/s]Loading weights:  48%|████▊     | 189/393 [00:01<00:01, 164.01it/s]Loading weights:  59%|█████▉    | 233/393 [00:01<00:00, 195.87it/s]Loading weights:  70%|██████▉   | 274/393 [00:01<00:00, 217.04it/s]Loading weights:  79%|███████▉  | 311/393 [00:01<00:00, 239.92it/s]Loading weights:  88%|████████▊ | 347/393 [00:01<00:00, 256.16it/s]Loading weights: 100%|██████████| 393/393 [00:02<00:00, 192.01it/s]
+======================== 1 failed in 140.46s (0:02:20) =========================

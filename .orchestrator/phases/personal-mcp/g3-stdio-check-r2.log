@@ -1,0 +1,277 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 1 item
+
+tests/test_personal_integration.py::test_live_http_and_unassisted_stdio_cite_frozen_bytes FAILED [100%]
+
+=================================== FAILURES ===================================
+____________ test_live_http_and_unassisted_stdio_cite_frozen_bytes _____________
+
+fut = <Task cancelled name='Task-144' coro=<StreamReader.readline() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:547>>
+timeout = 120
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+>                   return fut.result()
+                           ^^^^^^^^^^^^
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:566: in readline
+    line = await self.readuntil(sep)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:658: in readuntil
+    await self._wait_for_data('readuntil')
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <StreamReader eof transport=<_UnixReadPipeTransport closed fd=36 closed>>
+func_name = 'readuntil'
+
+    async def _wait_for_data(self, func_name):
+        """Wait until feed_data() or feed_eof() is called.
+    
+        If stream was paused, automatically resume it.
+        """
+        # StreamReader uses a future to link the protocol feed_data() method
+        # to a read coroutine. Running two read coroutines at the same time
+        # would have an unexpected behaviour. It would not possible to know
+        # which coroutine would get the next data.
+        if self._waiter is not None:
+            raise RuntimeError(
+                f'{func_name}() called while another coroutine is '
+                f'already waiting for incoming data')
+    
+        assert not self._eof, '_wait_for_data after EOF'
+    
+        # Waiting for data while paused will make deadlock, so prevent it.
+        # This is essential for readexactly(n) for case when n > self._limit.
+        if self._paused:
+            self._paused = False
+            self._transport.resume_reading()
+    
+        self._waiter = self._loop.create_future()
+        try:
+>           await self._waiter
+E           asyncio.exceptions.CancelledError
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:543: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+workspace = <test_personal_integration.Workspace object at 0x71919314abd0>
+
+    async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
+        cfg = workspace.config.model_copy(update={"rerank_min_score": 0.0})
+        path = write(
+            cfg.docs_dir,
+            "retry.md",
+            "---\nid: retry\napplies_to: [src/retry/]\n---\n" + _SOURCE,
+        )
+        # Two YAML keys plus the two delimiters precede the document body.
+        raw = path.read_text()
+        assert raw.splitlines()[4] == "# Retry policy"
+        await ingestion.ingest(cfg)
+        async with live_http(cfg) as client:
+            assert (await client.get("/healthz")).status_code == 200
+            for name, args in (
+                ("probe_design_constraints", _PATHS),
+                ("query_design_context", _QUESTION),
+            ):
+                response = await client.post(
+                    "/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json=rpc("tools/call", 1, tool_call(name, args)),
+                )
+                assert response.status_code == 200
+                result = response.json()["result"]["structuredContent"]
+                if name == "probe_design_constraints":
+                    assert result["constraints"][0]["doc_id"] == "retry"
+                else:
+                    _assert_citation(result)
+                    assert (
+                        result["evidences"][0]["content_sha256"]
+                        == sha256(path.read_bytes()).hexdigest()
+                    )
+        # Ingestion and HTTP own separate model contexts that have both exited.
+        async with stdio_process(
+            "-m",
+            "strata",
+            "serve",
+            "--transport",
+            "stdio",
+            environ={
+                "STRATA_DOCS_DIR": str(cfg.docs_dir),
+                "STRATA_DATA_DIR": str(cfg.data_dir),
+                "STRATA_POSTGRES_DSN": cfg.postgres_dsn,
+                "STRATA_MILVUS_URI": cfg.milvus_uri,
+                "STRATA_MILVUS_COLLECTION": cfg.milvus_collection,
+                "STRATA_RERANK_MIN_SCORE": "0",
+                "STRATA_EMBEDDING_DEVICE": cfg.embedding_device,
+                "STRATA_RERANKER_DEVICE": cfg.reranker_device,
+            },
+            eof_timeout=30,
+        ) as process:
+            await initialize(process)
+            probe = await call_stdio(process, 2, "probe_design_constraints", _PATHS)
+            assert probe["constraints"][0]["doc_id"] == "retry"
+>           result = await call_stdio(
+                process, 3, "query_design_context", _QUESTION, timeout=120
+            )
+
+tests/test_personal_integration.py:557: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_personal_mcp.py:441: in call_stdio
+    response = await recv_stdio(process, timeout)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_personal_mcp.py:413: in recv_stdio
+    line = await asyncio.wait_for(process.stdout.readline(), timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+fut = <Task cancelled name='Task-144' coro=<StreamReader.readline() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:547>>
+timeout = 120
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout <= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+                    return fut.result()
+                except exceptions.CancelledError as exc:
+>                   raise exceptions.TimeoutError() from exc
+E                   TimeoutError
+E                   Sent SIGKILL to the stdio server during teardown
+E                   stdio teardown raised TimeoutError()
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:502: TimeoutError
+----------------------------- Captured stderr call -----------------------------
+Loading weights:   0%|          | 0/310 [00:00<?, ?it/s]Loading weights:   0%|          | 1/310 [00:00<00:33,  9.27it/s]Loading weights:  22%|██▏       | 67/310 [00:00<00:00, 375.95it/s]Loading weights:  41%|████      | 126/310 [00:00<00:00, 451.27it/s]Loading weights:  58%|█████▊    | 181/310 [00:00<00:00, 466.14it/s]Loading weights:  78%|███████▊  | 242/310 [00:00<00:00, 509.03it/s]Loading weights:  95%|█████████▍| 294/310 [00:00<00:00, 490.62it/s]Loading weights: 100%|██████████| 310/310 [00:00<00:00, 465.60it/s]
+Loading weights:   0%|          | 0/310 [00:00<?, ?it/s]Loading weights:   0%|          | 1/310 [00:00<00:43,  7.18it/s]Loading weights:  28%|██▊       | 86/310 [00:00<00:00, 429.23it/s]Loading weights:  53%|█████▎    | 165/310 [00:00<00:00, 560.49it/s]Loading weights:  75%|███████▍  | 231/310 [00:00<00:00, 592.22it/s]Loading weights:  95%|█████████▍| 293/310 [00:00<00:00, 592.60it/s]Loading weights: 100%|██████████| 310/310 [00:00<00:00, 545.63it/s]
+Loading weights:   0%|          | 0/393 [00:00<?, ?it/s]Loading weights:   2%|▏         | 9/393 [00:00<00:33, 11.46it/s]Loading weights:  23%|██▎       | 89/393 [00:00<00:02, 128.72it/s]Loading weights:  33%|███▎      | 129/393 [00:01<00:01, 173.97it/s]Loading weights:  45%|████▍     | 175/393 [00:01<00:00, 221.64it/s]Loading weights:  57%|█████▋    | 224/393 [00:01<00:00, 278.57it/s]Loading weights:  68%|██████▊   | 267/393 [00:01<00:00, 305.60it/s]Loading weights:  78%|███████▊  | 308/393 [00:01<00:00, 331.17it/s]Loading weights:  91%|█████████ | 356/393 [00:01<00:00, 367.85it/s]Loading weights: 100%|██████████| 393/393 [00:01<00:00, 242.94it/s]
+======================== 1 failed in 202.88s (0:03:22) =========================

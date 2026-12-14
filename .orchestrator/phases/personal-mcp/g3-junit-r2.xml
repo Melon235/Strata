@@ -1,0 +1,443 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="1" skipped="0" tests="6" time="877.981" timestamp="2026-12-14T18:22:35.715776+08:00" hostname="DESKTOP-RBD92B9"><testcase classname="tests.test_personal_integration" name="test_empty_database_and_full_incremental_sync" time="322.964" /><testcase classname="tests.test_personal_integration" name="test_recovery_before_and_after_vendor_publish_and_during_projection_and_delete" time="193.392" /><testcase classname="tests.test_personal_integration" name="test_binding_and_whole_batch_rejection_with_live_backends" time="44.518" /><testcase classname="tests.test_personal_integration" name="test_bound_published_workspace_rejects_missing_or_empty_collection" time="39.986" /><testcase classname="tests.test_personal_integration" name="test_live_http_and_unassisted_stdio_cite_frozen_bytes" time="197.820"><failure message="TimeoutError&#10;Sent SIGKILL to the stdio server during teardown&#10;stdio teardown raised TimeoutError()">fut = &lt;Task cancelled name='Task-2393' coro=&lt;StreamReader.readline() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:547&gt;&gt;
+timeout = 120
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout &lt;= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+&gt;                   return fut.result()
+                           ^^^^^^^^^^^^
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:566: in readline
+    line = await self.readuntil(sep)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:658: in readuntil
+    await self._wait_for_data('readuntil')
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;StreamReader eof transport=&lt;_UnixReadPipeTransport closed fd=36 closed&gt;&gt;
+func_name = 'readuntil'
+
+    async def _wait_for_data(self, func_name):
+        """Wait until feed_data() or feed_eof() is called.
+    
+        If stream was paused, automatically resume it.
+        """
+        # StreamReader uses a future to link the protocol feed_data() method
+        # to a read coroutine. Running two read coroutines at the same time
+        # would have an unexpected behaviour. It would not possible to know
+        # which coroutine would get the next data.
+        if self._waiter is not None:
+            raise RuntimeError(
+                f'{func_name}() called while another coroutine is '
+                f'already waiting for incoming data')
+    
+        assert not self._eof, '_wait_for_data after EOF'
+    
+        # Waiting for data while paused will make deadlock, so prevent it.
+        # This is essential for readexactly(n) for case when n &gt; self._limit.
+        if self._paused:
+            self._paused = False
+            self._transport.resume_reading()
+    
+        self._waiter = self._loop.create_future()
+        try:
+&gt;           await self._waiter
+E           asyncio.exceptions.CancelledError
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:543: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+workspace = &lt;test_personal_integration.Workspace object at 0x7793d2535810&gt;
+
+    async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
+        cfg = workspace.config.model_copy(update={"rerank_min_score": 0.0})
+        path = write(
+            cfg.docs_dir,
+            "retry.md",
+            "---\nid: retry\napplies_to: [src/retry/]\n---\n" + _SOURCE,
+        )
+        # Two YAML keys plus the two delimiters precede the document body.
+        raw = path.read_text()
+        assert raw.splitlines()[4] == "# Retry policy"
+        await ingestion.ingest(cfg)
+        async with live_http(cfg) as client:
+            assert (await client.get("/healthz")).status_code == 200
+            for name, args in (
+                ("probe_design_constraints", _PATHS),
+                ("query_design_context", _QUESTION),
+            ):
+                response = await client.post(
+                    "/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json=rpc("tools/call", 1, tool_call(name, args)),
+                )
+                assert response.status_code == 200
+                result = response.json()["result"]["structuredContent"]
+                if name == "probe_design_constraints":
+                    assert result["constraints"][0]["doc_id"] == "retry"
+                else:
+                    _assert_citation(result)
+                    assert (
+                        result["evidences"][0]["content_sha256"]
+                        == sha256(path.read_bytes()).hexdigest()
+                    )
+        # Ingestion and HTTP own separate model contexts that have both exited.
+        async with stdio_process(
+            "-m",
+            "strata",
+            "serve",
+            "--transport",
+            "stdio",
+            environ={
+                "STRATA_DOCS_DIR": str(cfg.docs_dir),
+                "STRATA_DATA_DIR": str(cfg.data_dir),
+                "STRATA_POSTGRES_DSN": cfg.postgres_dsn,
+                "STRATA_MILVUS_URI": cfg.milvus_uri,
+                "STRATA_MILVUS_COLLECTION": cfg.milvus_collection,
+                "STRATA_RERANK_MIN_SCORE": "0",
+                "STRATA_EMBEDDING_DEVICE": cfg.embedding_device,
+                "STRATA_RERANKER_DEVICE": cfg.reranker_device,
+            },
+            eof_timeout=30,
+        ) as process:
+            await initialize(process)
+            probe = await call_stdio(process, 2, "probe_design_constraints", _PATHS)
+            assert probe["constraints"][0]["doc_id"] == "retry"
+&gt;           result = await call_stdio(
+                process, 3, "query_design_context", _QUESTION, timeout=120
+            )
+
+tests/test_personal_integration.py:557: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_personal_mcp.py:441: in call_stdio
+    response = await recv_stdio(process, timeout)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_personal_mcp.py:413: in recv_stdio
+    line = await asyncio.wait_for(process.stdout.readline(), timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+fut = &lt;Task cancelled name='Task-2393' coro=&lt;StreamReader.readline() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:547&gt;&gt;
+timeout = 120
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout &lt;= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+                    return fut.result()
+                except exceptions.CancelledError as exc:
+&gt;                   raise exceptions.TimeoutError() from exc
+E                   TimeoutError
+E                   Sent SIGKILL to the stdio server during teardown
+E                   stdio teardown raised TimeoutError()
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:502: TimeoutError</failure></testcase><testcase classname="tests.test_personal_integration" name="test_live_http_and_unassisted_stdio_cite_frozen_bytes" time="0.136"><error message="failed on teardown with &quot;pymilvus.exceptions.MilvusException: &lt;MilvusException: (code=2, message=Fail connecting to server on 127.0.0.1:29530, illegal connection params or server unavailable)&gt;&quot;">self = &lt;pymilvus.client.grpc_handler.GrpcHandler object at 0x7793b4686190&gt;
+timeout = 10, channel = &lt;grpc._channel.Channel object at 0x7793d276e6d0&gt;
+final_channel = &lt;grpc._channel.Channel object at 0x7793d276e6d0&gt;
+stub = &lt;pymilvus.grpc_gen.milvus_pb2_grpc.MilvusServiceStub object at 0x7793d276f290&gt;
+address = '127.0.0.1:29530'
+
+    def _wait_for_channel_ready(
+        self,
+        timeout: Optional[float] = 10,
+        channel: Optional[grpc.Channel] = None,
+        final_channel: Optional[grpc.Channel] = None,
+        stub: Optional[milvus_pb2_grpc.MilvusServiceStub] = None,
+        address: Optional[str] = None,
+    ) -&gt; Tuple[grpc.Channel, milvus_pb2_grpc.MilvusServiceStub]:
+        update_self = channel is None
+        target_channel = channel if channel is not None else self._channel
+        target_final_channel = final_channel if final_channel is not None else self._final_channel
+        target_stub = stub if stub is not None else self._stub
+    
+        if target_channel is None:
+            raise MilvusException(
+                code=Status.CONNECT_FAILED,
+                message="No channel in handler, please setup grpc channel first",
+            )
+    
+        # grpc.Future.result(timeout=None) blocks indefinitely.  Normalise None
+        # to the default 10 s so that an unreachable URI raises MilvusException
+        # instead of hanging forever (mirrors async ensure_channel_ready behaviour).
+        effective_timeout = timeout if timeout is not None else 10
+    
+        setup_kwargs: Dict[str, Any] = {"timeout": effective_timeout}
+        if not update_self:
+            setup_kwargs.update(final_channel=target_final_channel, stub=target_stub)
+    
+        try:
+&gt;           target_final_channel, target_stub = self._setup_identifier_interceptor(
+                self._user, **setup_kwargs
+            )
+
+.venv/lib/python3.11/site-packages/pymilvus/client/grpc_handler.py:250: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.venv/lib/python3.11/site-packages/pymilvus/client/grpc_handler.py:443: in _setup_identifier_interceptor
+    else self._internal_register(user, host, stub=target_stub, timeout=timeout)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.11/site-packages/pymilvus/client/grpc_handler.py:3113: in _internal_register
+    response = target_stub.Connect(request=req, timeout=kwargs.get("timeout"))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.11/site-packages/grpc/_channel.py:1168: in __call__
+    return _end_unary_response_blocking(state, call, False, None)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+state = &lt;grpc._channel._RPCState object at 0x7793d276ead0&gt;
+call = &lt;grpc._cython.cygrpc.SegregatedCall object at 0x7793d276ea80&gt;
+with_call = False, deadline = None
+
+    def _end_unary_response_blocking(
+        state: _RPCState,
+        call: cygrpc.SegregatedCall,
+        with_call: bool,
+        deadline: Optional[float],
+    ) -&gt; Union[ResponseType, Tuple[ResponseType, grpc.Call]]:
+        if state.code is grpc.StatusCode.OK:
+            if with_call:
+                rendezvous = _MultiThreadedRendezvous(state, call, None, deadline)
+                return state.response, rendezvous
+            return state.response
+&gt;       raise _InactiveRpcError(state)  # pytype: disable=not-instantiable
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       grpc._channel._InactiveRpcError: &lt;_InactiveRpcError of RPC that terminated with:
+E       	status = StatusCode.UNAVAILABLE
+E       	details = "failed to connect to all addresses; last error: UNKNOWN: ipv4:127.0.0.1:29530: Failed to connect to remote host: Connection refused"
+E       	debug_error_string = "UNAVAILABLE:failed to connect to all addresses; last error: UNKNOWN: ipv4:127.0.0.1:29530: Failed to connect to remote host: Connection refused"
+E       &gt;
+
+.venv/lib/python3.11/site-packages/grpc/_channel.py:999: _InactiveRpcError
+
+The above exception was the direct cause of the following exception:
+
+tmp_path = PosixPath('/tmp/pytest-of-melon/pytest-214/test_live_http_and_unassisted_0')
+endpoints = ('postgresql://strata:strata_local_dev@127.0.0.1:15432/strata', 'http://127.0.0.1:29530')
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7793d2534d90&gt;
+
+    @pytest_asyncio.fixture(loop_scope="module")
+    async def workspace(tmp_path, endpoints, monkeypatch):
+        import torch
+    
+        if not torch.cuda.is_available():
+            pytest.skip("CUDA is required for Personal acceptance")
+        embeds = []
+        original = QwenEmbeddingProvider.embed
+    
+        async def embed(provider, texts):
+            embeds.extend(texts)
+            return await original(provider, texts)
+    
+        monkeypatch.setattr(QwenEmbeddingProvider, "embed", embed)
+        async with new_database(endpoints[0]) as dsn:
+            config = StrataConfig(
+                postgres_dsn=dsn,
+                milvus_uri=endpoints[1],
+                milvus_collection="strata_personal_" + uuid4().hex,
+                docs_dir=tmp_path / "docs",
+                data_dir=tmp_path / "workspace-data",
+                embedding_device=os.getenv("STRATA_TEST_EMBEDDING_DEVICE", "cuda"),
+                reranker_device=os.getenv("STRATA_TEST_RERANKER_DEVICE", "cuda"),
+            )
+            config.docs_dir.mkdir()
+            try:
+                yield Workspace(config, endpoints[0], embeds)
+            finally:
+&gt;               async with open_milvus(config) as milvus:
+
+tests/test_personal_integration.py:144: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/contextlib.py:210: in __aenter__
+    return await anext(self.gen)
+           ^^^^^^^^^^^^^^^^^^^^^
+src/strata/runtime.py:182: in open_milvus
+    client = await asyncio.shield(acquisition)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/threads.py:25: in to_thread
+    return await loop.run_in_executor(None, func_call)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/concurrent/futures/thread.py:58: in run
+    result = self.fn(*self.args, **self.kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+.venv/lib/python3.11/site-packages/pymilvus/milvus_client/milvus_client.py:89: in __init__
+    self._handler = self._manager.get_or_create(
+.venv/lib/python3.11/site-packages/pymilvus/client/connection_manager.py:496: in get_or_create
+    self._recover(managed)
+.venv/lib/python3.11/site-packages/pymilvus/client/connection_manager.py:672: in _recover
+    managed.handler.reconnect(address=new_address, timeout=managed.connect_timeout)
+.venv/lib/python3.11/site-packages/pymilvus/client/grpc_handler.py:311: in reconnect
+    new_final_channel, new_stub = self._wait_for_channel_ready(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;pymilvus.client.grpc_handler.GrpcHandler object at 0x7793b4686190&gt;
+timeout = 10, channel = &lt;grpc._channel.Channel object at 0x7793d276e6d0&gt;
+final_channel = &lt;grpc._channel.Channel object at 0x7793d276e6d0&gt;
+stub = &lt;pymilvus.grpc_gen.milvus_pb2_grpc.MilvusServiceStub object at 0x7793d276f290&gt;
+address = '127.0.0.1:29530'
+
+    def _wait_for_channel_ready(
+        self,
+        timeout: Optional[float] = 10,
+        channel: Optional[grpc.Channel] = None,
+        final_channel: Optional[grpc.Channel] = None,
+        stub: Optional[milvus_pb2_grpc.MilvusServiceStub] = None,
+        address: Optional[str] = None,
+    ) -&gt; Tuple[grpc.Channel, milvus_pb2_grpc.MilvusServiceStub]:
+        update_self = channel is None
+        target_channel = channel if channel is not None else self._channel
+        target_final_channel = final_channel if final_channel is not None else self._final_channel
+        target_stub = stub if stub is not None else self._stub
+    
+        if target_channel is None:
+            raise MilvusException(
+                code=Status.CONNECT_FAILED,
+                message="No channel in handler, please setup grpc channel first",
+            )
+    
+        # grpc.Future.result(timeout=None) blocks indefinitely.  Normalise None
+        # to the default 10 s so that an unreachable URI raises MilvusException
+        # instead of hanging forever (mirrors async ensure_channel_ready behaviour).
+        effective_timeout = timeout if timeout is not None else 10
+    
+        setup_kwargs: Dict[str, Any] = {"timeout": effective_timeout}
+        if not update_self:
+            setup_kwargs.update(final_channel=target_final_channel, stub=target_stub)
+    
+        try:
+            target_final_channel, target_stub = self._setup_identifier_interceptor(
+                self._user, **setup_kwargs
+            )
+        except grpc.RpcError as e:
+            if update_self:
+                self.close()
+            target_address = address or self._address
+&gt;           raise MilvusException(
+                code=Status.CONNECT_FAILED,
+                message=f"Fail connecting to server on {target_address}, illegal connection params or server unavailable",
+            ) from e
+E           pymilvus.exceptions.MilvusException: &lt;MilvusException: (code=2, message=Fail connecting to server on 127.0.0.1:29530, illegal connection params or server unavailable)&gt;
+
+.venv/lib/python3.11/site-packages/pymilvus/client/grpc_handler.py:257: MilvusException</error></testcase><testcase classname="tests.test_personal_integration" name="test_host_codex_exec_uses_both_personal_tools" time="76.528" /></testsuite></testsuites>

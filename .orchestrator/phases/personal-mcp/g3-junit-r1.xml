@@ -1,0 +1,510 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="6" time="865.957" timestamp="2026-12-14T17:49:54.278066+08:00" hostname="DESKTOP-RBD92B9"><testcase classname="tests.test_personal_integration" name="test_empty_database_and_full_incremental_sync" time="329.139" /><testcase classname="tests.test_personal_integration" name="test_recovery_before_and_after_vendor_publish_and_during_projection_and_delete" time="186.474" /><testcase classname="tests.test_personal_integration" name="test_binding_and_whole_batch_rejection_with_live_backends" time="42.153" /><testcase classname="tests.test_personal_integration" name="test_bound_published_workspace_rejects_missing_or_empty_collection" time="38.801" /><testcase classname="tests.test_personal_integration" name="test_live_http_and_unassisted_stdio_cite_frozen_bytes" time="192.770"><failure message="TimeoutError">fut = &lt;Task cancelled name='Task-2382' coro=&lt;StreamReader.readline() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:547&gt;&gt;
+timeout = 120
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout &lt;= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+&gt;                   return fut.result()
+                           ^^^^^^^^^^^^
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:566: in readline
+    line = await self.readuntil(sep)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:658: in readuntil
+    await self._wait_for_data('readuntil')
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;StreamReader eof transport=&lt;_UnixReadPipeTransport closed fd=36 closed&gt;&gt;
+func_name = 'readuntil'
+
+    async def _wait_for_data(self, func_name):
+        """Wait until feed_data() or feed_eof() is called.
+    
+        If stream was paused, automatically resume it.
+        """
+        # StreamReader uses a future to link the protocol feed_data() method
+        # to a read coroutine. Running two read coroutines at the same time
+        # would have an unexpected behaviour. It would not possible to know
+        # which coroutine would get the next data.
+        if self._waiter is not None:
+            raise RuntimeError(
+                f'{func_name}() called while another coroutine is '
+                f'already waiting for incoming data')
+    
+        assert not self._eof, '_wait_for_data after EOF'
+    
+        # Waiting for data while paused will make deadlock, so prevent it.
+        # This is essential for readexactly(n) for case when n &gt; self._limit.
+        if self._paused:
+            self._paused = False
+            self._transport.resume_reading()
+    
+        self._waiter = self._loop.create_future()
+        try:
+&gt;           await self._waiter
+E           asyncio.exceptions.CancelledError
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:543: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+workspace = &lt;test_personal_integration.Workspace object at 0x769b6e8ecdd0&gt;
+
+    async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
+        cfg = workspace.config.model_copy(update={"rerank_min_score": 0.0})
+        path = write(
+            cfg.docs_dir,
+            "retry.md",
+            "---\nid: retry\napplies_to: [src/retry/]\n---\n" + _SOURCE,
+        )
+        # Two YAML keys plus the two delimiters precede the document body.
+        raw = path.read_text()
+        assert raw.splitlines()[4] == "# Retry policy"
+        await ingestion.ingest(cfg)
+        async with live_http(cfg) as client:
+            assert (await client.get("/healthz")).status_code == 200
+            for name, args in (
+                ("probe_design_constraints", _PATHS),
+                ("query_design_context", _QUESTION),
+            ):
+                response = await client.post(
+                    "/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json=rpc("tools/call", 1, tool_call(name, args)),
+                )
+                assert response.status_code == 200
+                result = response.json()["result"]["structuredContent"]
+                if name == "probe_design_constraints":
+                    assert result["constraints"][0]["doc_id"] == "retry"
+                else:
+                    _assert_citation(result)
+                    assert (
+                        result["evidences"][0]["content_sha256"]
+                        == sha256(path.read_bytes()).hexdigest()
+                    )
+        async with stdio_process(
+            "-m",
+            "strata",
+            "serve",
+            "--transport",
+            "stdio",
+            environ={
+                "STRATA_DOCS_DIR": str(cfg.docs_dir),
+                "STRATA_DATA_DIR": str(cfg.data_dir),
+                "STRATA_POSTGRES_DSN": cfg.postgres_dsn,
+                "STRATA_MILVUS_URI": cfg.milvus_uri,
+                "STRATA_MILVUS_COLLECTION": cfg.milvus_collection,
+                "STRATA_RERANK_MIN_SCORE": "0",
+                "STRATA_EMBEDDING_DEVICE": cfg.embedding_device,
+                "STRATA_RERANKER_DEVICE": cfg.reranker_device,
+            },
+        ) as process:
+            await initialize(process)
+            probe = await call_stdio(process, 2, "probe_design_constraints", _PATHS)
+            assert probe["constraints"][0]["doc_id"] == "retry"
+&gt;           result = await call_stdio(
+                process, 3, "query_design_context", _QUESTION, timeout=120
+            )
+
+tests/test_personal_integration.py:552: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_personal_mcp.py:333: in call_stdio
+    response = await recv_stdio(process, timeout)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_personal_mcp.py:305: in recv_stdio
+    line = await asyncio.wait_for(process.stdout.readline(), timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+fut = &lt;Task cancelled name='Task-2382' coro=&lt;StreamReader.readline() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:547&gt;&gt;
+timeout = 120
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout &lt;= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+                    return fut.result()
+                except exceptions.CancelledError as exc:
+&gt;                   raise exceptions.TimeoutError() from exc
+E                   TimeoutError
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:502: TimeoutError
+
+During handling of the above exception, another exception occurred:
+
+fut = &lt;Task cancelled name='Task-2383' coro=&lt;Process.communicate() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/subprocess.py:187&gt;&gt;
+timeout = 8
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout &lt;= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+&gt;                   return fut.result()
+                           ^^^^^^^^^^^^
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:500: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/subprocess.py:200: in communicate
+    stdin, stdout, stderr = await tasks.gather(stdin, stdout, stderr)
+                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/subprocess.py:180: in _read_stream
+    output = await stream.read()
+             ^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:704: in read
+    block = await self.read(self._limit)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:711: in read
+    await self._wait_for_data('read')
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;StreamReader eof transport=&lt;_UnixReadPipeTransport closed fd=36 closed&gt;&gt;
+func_name = 'read'
+
+    async def _wait_for_data(self, func_name):
+        """Wait until feed_data() or feed_eof() is called.
+    
+        If stream was paused, automatically resume it.
+        """
+        # StreamReader uses a future to link the protocol feed_data() method
+        # to a read coroutine. Running two read coroutines at the same time
+        # would have an unexpected behaviour. It would not possible to know
+        # which coroutine would get the next data.
+        if self._waiter is not None:
+            raise RuntimeError(
+                f'{func_name}() called while another coroutine is '
+                f'already waiting for incoming data')
+    
+        assert not self._eof, '_wait_for_data after EOF'
+    
+        # Waiting for data while paused will make deadlock, so prevent it.
+        # This is essential for readexactly(n) for case when n &gt; self._limit.
+        if self._paused:
+            self._paused = False
+            self._transport.resume_reading()
+    
+        self._waiter = self._loop.create_future()
+        try:
+&gt;           await self._waiter
+E           asyncio.exceptions.CancelledError
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/streams.py:543: CancelledError
+
+The above exception was the direct cause of the following exception:
+
+workspace = &lt;test_personal_integration.Workspace object at 0x769b6e8ecdd0&gt;
+
+    async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
+        cfg = workspace.config.model_copy(update={"rerank_min_score": 0.0})
+        path = write(
+            cfg.docs_dir,
+            "retry.md",
+            "---\nid: retry\napplies_to: [src/retry/]\n---\n" + _SOURCE,
+        )
+        # Two YAML keys plus the two delimiters precede the document body.
+        raw = path.read_text()
+        assert raw.splitlines()[4] == "# Retry policy"
+        await ingestion.ingest(cfg)
+        async with live_http(cfg) as client:
+            assert (await client.get("/healthz")).status_code == 200
+            for name, args in (
+                ("probe_design_constraints", _PATHS),
+                ("query_design_context", _QUESTION),
+            ):
+                response = await client.post(
+                    "/mcp",
+                    headers={"Accept": "application/json, text/event-stream"},
+                    json=rpc("tools/call", 1, tool_call(name, args)),
+                )
+                assert response.status_code == 200
+                result = response.json()["result"]["structuredContent"]
+                if name == "probe_design_constraints":
+                    assert result["constraints"][0]["doc_id"] == "retry"
+                else:
+                    _assert_citation(result)
+                    assert (
+                        result["evidences"][0]["content_sha256"]
+                        == sha256(path.read_bytes()).hexdigest()
+                    )
+&gt;       async with stdio_process(
+            "-m",
+            "strata",
+            "serve",
+            "--transport",
+            "stdio",
+            environ={
+                "STRATA_DOCS_DIR": str(cfg.docs_dir),
+                "STRATA_DATA_DIR": str(cfg.data_dir),
+                "STRATA_POSTGRES_DSN": cfg.postgres_dsn,
+                "STRATA_MILVUS_URI": cfg.milvus_uri,
+                "STRATA_MILVUS_COLLECTION": cfg.milvus_collection,
+                "STRATA_RERANK_MIN_SCORE": "0",
+                "STRATA_EMBEDDING_DEVICE": cfg.embedding_device,
+                "STRATA_RERANKER_DEVICE": cfg.reranker_device,
+            },
+        ) as process:
+
+tests/test_personal_integration.py:532: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/contextlib.py:231: in __aexit__
+    await self.gen.athrow(typ, value, traceback)
+tests/test_personal_mcp.py:290: in stdio_process
+    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=8)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+fut = &lt;Task cancelled name='Task-2383' coro=&lt;Process.communicate() done, defined at /home/melon/.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/subprocess.py:187&gt;&gt;
+timeout = 8
+
+    async def wait_for(fut, timeout):
+        """Wait for the single Future or coroutine to complete, with timeout.
+    
+        Coroutine will be wrapped in Task.
+    
+        Returns result of the Future or coroutine.  When a timeout occurs,
+        it cancels the task and raises TimeoutError.  To avoid the task
+        cancellation, wrap it in shield().
+    
+        If the wait is cancelled, the task is also cancelled.
+    
+        This function is a coroutine.
+        """
+        loop = events.get_running_loop()
+    
+        if timeout is None:
+            return await fut
+    
+        if timeout &lt;= 0:
+            fut = ensure_future(fut, loop=loop)
+    
+            if fut.done():
+                return fut.result()
+    
+            await _cancel_and_wait(fut, loop=loop)
+            try:
+                return fut.result()
+            except exceptions.CancelledError as exc:
+                raise exceptions.TimeoutError() from exc
+    
+        waiter = loop.create_future()
+        timeout_handle = loop.call_later(timeout, _release_waiter, waiter)
+        cb = functools.partial(_release_waiter, waiter)
+    
+        fut = ensure_future(fut, loop=loop)
+        fut.add_done_callback(cb)
+    
+        try:
+            # wait until the future completes or the timeout
+            try:
+                await waiter
+            except exceptions.CancelledError:
+                if fut.done():
+                    return fut.result()
+                else:
+                    fut.remove_done_callback(cb)
+                    # We must ensure that the task is not running
+                    # after wait_for() returns.
+                    # See https://bugs.python.org/issue32751
+                    await _cancel_and_wait(fut, loop=loop)
+                    raise
+    
+            if fut.done():
+                return fut.result()
+            else:
+                fut.remove_done_callback(cb)
+                # We must ensure that the task is not running
+                # after wait_for() returns.
+                # See https://bugs.python.org/issue32751
+                await _cancel_and_wait(fut, loop=loop)
+                # In case task cancellation failed with some
+                # exception, we should re-raise it
+                # See https://bugs.python.org/issue40607
+                try:
+                    return fut.result()
+                except exceptions.CancelledError as exc:
+&gt;                   raise exceptions.TimeoutError() from exc
+E                   TimeoutError
+
+../../.local/share/uv/python/cpython-3.11.16-linux-x86_64-gnu/lib/python3.11/asyncio/tasks.py:502: TimeoutError</failure></testcase><testcase classname="tests.test_personal_integration" name="test_host_codex_exec_uses_both_personal_tools" time="74.243" /></testsuite></testsuites>

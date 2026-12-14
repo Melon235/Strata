@@ -1,0 +1,21 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 6 items
+
+tests/test_personal_integration.py::test_empty_database_and_full_incremental_sync PASSED [ 16%]
+tests/test_personal_integration.py::test_recovery_before_and_after_vendor_publish_and_during_projection_and_delete PASSED [ 33%]
+tests/test_personal_integration.py::test_binding_and_whole_batch_rejection_with_live_backends PASSED [ 50%]
+tests/test_personal_integration.py::test_bound_published_workspace_rejects_missing_or_empty_collection PASSED [ 66%]
+tests/test_personal_integration.py::test_live_http_and_unassisted_stdio_cite_frozen_bytes PASSED [ 83%]
+tests/test_personal_integration.py::test_host_codex_exec_uses_both_personal_tools PASSED [100%]
+
+- generated xml file: /home/melon/projects/Strata/.orchestrator/phases/personal-mcp/g3-junit-r3.xml -
+======================== 6 passed in 736.41s (0:12:16) =========================
+--- LEFTOVER CHECK ---
+LEFTOVER_PG_DBS: none
+LEFTOVER_MILVUS: []
