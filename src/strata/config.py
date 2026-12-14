@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 
 from strata.models import (
     FrozenModel,
@@ -57,6 +57,37 @@ class StrataConfig(FrozenModel):
     redis_url: Nonblank = "redis://127.0.0.1:16379/0"
     embedding_device: Nonblank = "cuda"
     reranker_device: Nonblank = "cuda"
+    evidence_cache_enabled: bool = True
+    evidence_cache_ttl_sec: Annotated[int, Field(ge=1, le=86400)] = 300
+    cache_recovery_interval_sec: Annotated[float, Field(gt=0, allow_inf_nan=False)] = (
+        10.0
+    )
+    cache_redis_timeout_sec: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 2.0
+    mcp_host: Nonblank = "127.0.0.1"
+    mcp_port: Annotated[int, Field(ge=1, le=65535)] = 8080
+    mcp_mount_path: Nonblank = "/mcp"
+    mcp_allowed_hosts: tuple[Nonblank, ...] = ("127.0.0.1:*", "localhost:*")
+    mcp_allowed_origins: tuple[Nonblank, ...] = (
+        "http://127.0.0.1:*",
+        "http://localhost:*",
+    )
+    mcp_max_request_bytes: Annotated[int, Field(ge=1024, le=1_048_576)] = 65_536
+    mcp_max_response_bytes: Annotated[int, Field(ge=1024, le=33_554_432)] = 1_048_576
+    mcp_send_timeout_sec: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 5.0
+
+    @field_validator("mcp_mount_path")
+    @classmethod
+    def check_mount_path(cls, path: str) -> str:
+        if not path.startswith("/") or path in {"/", "/healthz"}:
+            raise ValueError("invalid MCP mount path")
+        return path
+
+    @field_validator("mcp_allowed_hosts", "mcp_allowed_origins", mode="before")
+    @classmethod
+    def split_allowlist(cls, value: object) -> object:
+        if isinstance(value, str):
+            return tuple(item.strip() for item in value.split(","))
+        return value
 
 
 def load_strata_config(

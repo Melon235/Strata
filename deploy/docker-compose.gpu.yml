@@ -1,0 +1,16 @@
+x-nvidia-device: &nvidia-device
+  driver: nvidia
+  count: 1
+  capabilities: [gpu]
+
+services:
+  strata-mcp:
+    deploy:
+      resources:
+        reservations:
+          devices: [*nvidia-device]
+  strata-ingest:
+    deploy:
+      resources:
+        reservations:
+          devices: [*nvidia-device]

@@ -590,11 +590,16 @@ class ProbeExecution(FrozenModel):
     response: ProbeDesignConstraintsResponse
     dependencies: tuple[ObservationDependency, ...]
     stamp: ReadContextStamp | None = None
+    cache_status: Literal["HIT", "MISS", "BYPASSED"] = "BYPASSED"
 
     @model_validator(mode="after")
     def check_receipt(self) -> Self:
         invalid = self.response.status == StrataStatus.AUTH_OR_SERVICE_ERROR
-        if invalid and (self.stamp is not None or self.dependencies):
+        if invalid and (
+            self.stamp is not None
+            or self.dependencies
+            or self.cache_status != "BYPASSED"
+        ):
             raise ValueError("error receipts must not carry read context")
         if not invalid and self.stamp is None:
             raise ValueError("business receipts require a read context")
@@ -605,11 +610,16 @@ class QueryExecution(FrozenModel):
     response: QueryDesignContextResponse
     dependencies: tuple[ObservationDependency, ...]
     stamp: ReadContextStamp | None = None
+    cache_status: Literal["HIT", "MISS", "BYPASSED"] = "BYPASSED"
 
     @model_validator(mode="after")
     def check_receipt(self) -> Self:
         invalid = self.response.status is StrataStatus.AUTH_OR_SERVICE_ERROR
-        if invalid and (self.stamp is not None or self.dependencies):
+        if invalid and (
+            self.stamp is not None
+            or self.dependencies
+            or self.cache_status != "BYPASSED"
+        ):
             raise ValueError("error receipts must not carry read context")
         if not invalid and self.stamp is None:
             raise ValueError("business receipts require a read context")

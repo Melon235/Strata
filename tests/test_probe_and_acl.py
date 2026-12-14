@@ -1046,7 +1046,9 @@ async def test_search_children_distinguishes_provider_failure_from_empty_recall(
         assert result.response.status is StrataStatus.INSUFFICIENT_EVIDENCE
         assert result.response.evidences == () and result.response.missing_decision
         assert result.stamp is not None and result.dependencies == ()
-        assert published == [((), None)]
+        assert len(published) == 1
+        assert published[0][0] == ()
+        assert isinstance(published[0][1], AsyncExitStack)
     else:
         assert_empty_query_error(result)
         assert published == []

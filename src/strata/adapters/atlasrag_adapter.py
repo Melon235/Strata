@@ -610,6 +610,10 @@ class AtlasRagAdapter:
         self._initialization_lock = asyncio.Lock()
         self._build_slot = asyncio.Lock()
 
+    @property
+    def evidence_profile(self) -> LocalEvidenceProfile:
+        return self._evidence_profile
+
     def _uow(self) -> PostgresUnitOfWork:
         return PostgresUnitOfWork(self.pool)
 
