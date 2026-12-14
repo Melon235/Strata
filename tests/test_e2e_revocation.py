@@ -481,7 +481,7 @@ async def test_t6_same_physical_generation_then_new_physical_pg_marker(
         )
         return row["query_cache_invalidation_required"]
 
-    _, docs = frozen
+    manifest, docs = frozen
     original = next(doc.entry for doc in docs if doc.entry.doc_id == "KEP-9901")
     start = original.valid_from_ts
     same = variation(
@@ -503,8 +503,25 @@ async def test_t6_same_physical_generation_then_new_physical_pg_marker(
         assert initial.cache_status == "HIT" and not await marker()
         initial_generation = initial.stamp.corpus_generation
         initial_fence = grant.expected_fence
+        (original_observation,) = await env.sql(
+            """
+            SELECT physical_document_id, physical_revision_id
+            FROM strata_observations
+            WHERE snapshot_id = %s AND doc_id = %s AND published
+            """,
+            (manifest.snapshot_id, original.doc_id),
+        )
+        original_physical_pair = (
+            original_observation["physical_document_id"],
+            original_observation["physical_revision_id"],
+        )
         first = (await env.admit(same)).documents[0]
-        assert first.reused and await env.generation() == initial_generation + 1
+        assert not first.reused
+        assert (
+            first.physical_document_id,
+            first.physical_revision_id,
+        ) == original_physical_pair
+        assert await env.generation() == initial_generation + 1
         assert not await marker()
         after, _ = await probe(client, alice)
         assert after["status"] == "OK"
