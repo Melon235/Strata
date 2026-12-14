@@ -1,5 +1,6 @@
 """Offline tests of the read gates, probe, and authorized retrieval paths."""
 
+import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import jwt
 import psycopg
 import pytest
 from atlasrag.domain.enums import EvidenceType, RetrievalBranch, RetrievalBranchStatus
+from atlasrag.domain.errors import DependencyUnavailableError
 from atlasrag.domain.evidence import LocalEvidence, LocalProvenance
 from atlasrag.domain.mcp import McpScopeDeniedError
 from atlasrag.domain.retrieval import (
@@ -18,6 +20,9 @@ from atlasrag.domain.retrieval import (
 )
 from atlasrag.mcp.auth import McpAuthenticationError
 from atlasrag.mcp.revalidation import McpEpochRevokedError
+from atlasrag.providers.index.models import MilvusSearchHit
+from atlasrag.providers.reranker.base import RerankerUnavailableError
+from atlasrag.providers.reranker.bge import BgeRerankerProvider
 from atlasrag.services.local_evidence.profile import LocalEvidenceProfile
 from atlasrag.services.local_evidence.scope import (
     PublishedRevision,
@@ -29,6 +34,7 @@ from strata.adapters import atlasrag_adapter as storage
 from strata.adapters.atlasrag_adapter import AtlasRagAdapter, AuthorizedObservations
 from strata.auth import ReadContext, StrataAuthenticator
 from strata.config import load_strata_config
+from strata.ingestion.ingest_snapshot import load_snapshot
 from strata.models import (
     KEP_DOMAIN,
     OPEN_ENDED_TS,
@@ -36,9 +42,11 @@ from strata.models import (
     ProbeDesignConstraintsRequest,
     PublishedObservation,
     QueryDesignContextRequest,
+    QueryMetrics,
     ScoredChild,
     SearchChildrenResult,
     StrataStatus,
+    extract_all_kep_references,
     find_referenced_kep_ids,
 )
 from strata.pipeline.probe import ProbeMap, ProbeMapping, load_probe_map
@@ -58,6 +66,13 @@ def settings(**environ):
         },
         workspace=ROOT,
     )
+
+
+def frozen_kep(kep_id):
+    _, (doc,) = load_snapshot(
+        ROOT / "data/snapshots/manifest.json", workspace=ROOT, subset=kep_id
+    )
+    return doc
 
 
 def header(principal="alice", *, now=NOW, algorithm="HS256", **claims):
@@ -268,6 +283,15 @@ def service(adapter, config=None, **kwargs):
     )
 
 
+def assert_empty_query_error(receipt):
+    assert receipt.response.status is StrataStatus.AUTH_OR_SERVICE_ERROR
+    assert receipt.stamp is None and receipt.dependencies == ()
+    assert receipt.response.evidences == ()
+    assert receipt.response.conflict_summary is None
+    assert receipt.response.missing_decision is None
+    assert receipt.response.metrics == QueryMetrics()
+
+
 def child(obs, *, chunk_id="child", parent_id="parent", score=0.75):
     return ScoredChild(
         chunk_id=chunk_id,
@@ -359,6 +383,63 @@ def test_host_config_and_zero_skew():
         settings(STRATA_TARGET_VERSION="nightly")
     with pytest.raises(ValidationError):
         StrataAuthenticator(settings(STRATA_JWT_SECRET="too weak"))
+
+
+@pytest.mark.parametrize(
+    ("overrides", "missing"),
+    [
+        pytest.param(
+            {"STRATA_TARGET_COMMIT": "b" * 40},
+            "STRATA_TARGET_COMMIT_TS",
+            id="commit-only",
+        ),
+        pytest.param(
+            {"STRATA_TARGET_COMMIT": "b" * 40, "STRATA_TARGET_VERSION": "v1.32"},
+            "STRATA_TARGET_COMMIT_TS",
+            id="missing-timestamp",
+        ),
+        pytest.param(
+            {"STRATA_TARGET_COMMIT": "b" * 40, "STRATA_TARGET_COMMIT_TS": "27"},
+            "STRATA_TARGET_VERSION",
+            id="missing-version",
+        ),
+        pytest.param(
+            {"STRATA_TARGET_REPO": "trusted/repo"},
+            "STRATA_TARGET_COMMIT",
+            id="repo-only",
+        ),
+        pytest.param(
+            {
+                "STRATA_TARGET_REPO": "trusted/repo",
+                "STRATA_TARGET_COMMIT_TS": "27",
+                "STRATA_TARGET_VERSION": "v1.32",
+            },
+            "STRATA_TARGET_COMMIT",
+            id="missing-commit",
+        ),
+    ],
+)
+def test_host_target_change_rejects_partial_overrides(overrides, missing):
+    with pytest.raises(ValueError, match=missing):
+        settings(**overrides)
+
+
+def test_host_target_accepts_complete_override_and_validates_version():
+    overrides = {
+        "STRATA_TARGET_COMMIT": "b" * 40,
+        "STRATA_TARGET_COMMIT_TS": "27",
+        "STRATA_TARGET_VERSION": "v1.32",
+    }
+    target = settings(**overrides).target
+    assert target.repo == settings().target.repo
+    assert (target.commit_sha, target.commit_ts, target.version, target.tag) == (
+        "b" * 40,
+        27,
+        "v1.32",
+        None,
+    )
+    with pytest.raises(ValidationError, match="invalid target version"):
+        settings(**(overrides | {"STRATA_TARGET_VERSION": "nightly"}))
 
 
 @pytest.mark.asyncio
@@ -457,6 +538,109 @@ async def test_read_guard_locks_before_clock_and_rejects_watermark_epoch_generat
         await guard(expected_epochs={KEP_DOMAIN: 6})
     with pytest.raises(McpEpochRevokedError):
         await guard(expected_generation=2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verifier_enabled", [True, False], ids=["verifier", "publication"]
+)
+async def test_read_gate_rechecks_expiry_after_authorized_document_read(
+    monkeypatch, verifier_enabled
+):
+    obs = observation(3329)
+    view = auth_snapshot(obs)
+    adapter, memory_conn, _ = memory_adapter(
+        {"alice": view}, (provenance(obs, "parent", "Unreleased body."),)
+    )
+    del adapter._read_gate
+    del adapter.revalidate_before_publication
+    adapter.search_children = AsyncMock(
+        return_value=SearchChildrenResult(children=(child(obs),))
+    )
+    now = NOW
+    expires_at = NOW + 1
+    document_reads = []
+
+    async def execute(statement, params=()):
+        if "strata_corpus_state" in statement:
+            assert statement.endswith("FOR SHARE")
+            return Cursor([{"generation": 1}])
+        if "SELECT o.* FROM strata_observations" in statement:
+            assert now < expires_at
+            return Cursor([obs.model_dump()])
+        return await memory_conn.execute(statement, params)
+
+    async def domain_states(domains, *, for_share):
+        assert domains == (KEP_DOMAIN,) and for_share
+        return (SimpleNamespace(domain_id=KEP_DOMAIN, domain_epoch=1, min_token_iat=0),)
+
+    async def list_published(domains, document_ids):
+        nonlocal now
+        assert domains == (KEP_DOMAIN,) and document_ids == [obs.physical_document_id]
+        assert now < expires_at
+        await asyncio.sleep(0)
+        document_reads.append(document_ids[0])
+        if len(document_reads) == 2:
+            now = expires_at
+        return (
+            SimpleNamespace(
+                document_id=obs.physical_document_id,
+                current_revision_id=obs.physical_revision_id,
+                acl_principals=("alice",),
+                classification_rank=0,
+            ),
+        )
+
+    @asynccontextmanager
+    async def transaction():
+        yield
+
+    conn = SimpleNamespace(execute=execute, transaction=transaction)
+    adapter.pool = SimpleNamespace(
+        getconn=AsyncMock(return_value=conn), putconn=AsyncMock()
+    )
+    adapter._clock = lambda: now
+    monkeypatch.setattr(
+        storage,
+        "DomainSecurityRepository",
+        lambda _: SimpleNamespace(get_states=domain_states),
+    )
+    monkeypatch.setattr(
+        storage,
+        "DocumentRepository",
+        lambda _: SimpleNamespace(list_published_in_domains=list_published),
+    )
+    monkeypatch.setattr(
+        storage,
+        "PublishedRevisionSnapshotService",
+        SimpleNamespace(from_documents=lambda _: view.published),
+    )
+    verifier = AsyncMock(
+        return_value=(
+            {
+                "answers_question": True,
+                "conflict_detected": False,
+                "conflict_summary": None,
+                "kept_parent_ids": ["parent"],
+            },
+            0,
+        )
+    )
+    pipeline = service(
+        adapter,
+        settings(STRATA_ENABLE_LLM_VERIFIER=str(verifier_enabled)),
+        llm_verifier=SimpleNamespace(verify=verifier),
+    )
+    async with AsyncExitStack() as publication:
+        receipt = await pipeline.query_design_context_with_receipt(
+            header(exp=expires_at),
+            QueryDesignContextRequest(decision_question="why"),
+            publication=publication,
+        )
+        assert document_reads == [obs.physical_document_id] * 2 and now == expires_at
+        verifier.assert_not_awaited()
+        assert_empty_query_error(receipt)
+        assert adapter.pool.putconn.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -572,6 +756,77 @@ def branch(which, *candidates):
         candidates=candidates,
         status=RetrievalBranchStatus.OK if candidates else RetrievalBranchStatus.EMPTY,
     )
+
+
+@pytest.mark.parametrize(
+    "text", ["KEP-3329/3939", "KEP-3329/KEP-3939", "KEP-3329 / 3939"]
+)
+def test_extracts_shared_prefix_references(text):
+    assert extract_all_kep_references(text) == {"KEP-3329", "KEP-3939"}
+
+
+def test_reference_boundaries_and_canonical_paths():
+    assert extract_all_kep_references(
+        "40-42, ../3329-policy/, /keps/sig-apps/3939"
+    ) == {
+        "KEP-3329",
+        "KEP-3939",
+    }
+    related = {"KEP-3329", "KEP-3939"}
+    assert (
+        find_referenced_kep_ids("In 3329, see KEP-3939 and 9901.", related) == related
+    )
+    assert (
+        find_referenced_kep_ids("x3329, 3329b, 33290, 3939_code, _3939", related)
+        == frozenset()
+    )
+
+
+@pytest.mark.asyncio
+async def test_frozen_child_with_bare_related_number_is_excluded_before_bge(
+    monkeypatch,
+):
+    doc = frozen_kep("3939")
+    ((section, excerpt),) = (
+        (section, excerpt)
+        for section in doc.sections
+        for excerpt in section.children
+        if (excerpt.line_start, excerpt.line_end) == (328, 333)
+    )
+    assert excerpt.content.startswith("In 3329, there was a decision")
+    assert doc.metadata.see_also == ("KEP-3329",)
+    obs = observation(3939, see_also=doc.metadata.see_also, blob_sha=doc.entry.blob_sha)
+    linked = provenance(obs, "link", excerpt.content, parent_id="parent")
+    adapter, _, _ = memory_adapter(
+        {"bob": auth_snapshot(obs)},
+        (linked, provenance(obs, "parent", section.content)),
+    )
+    monkeypatch.setattr(
+        storage,
+        "DenseRetriever",
+        lambda **_: SimpleNamespace(
+            retrieve=AsyncMock(
+                return_value=branch(RetrievalBranch.DENSE, candidate(obs, linked))
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        storage,
+        "BM25Retriever",
+        lambda **_: SimpleNamespace(
+            retrieve=AsyncMock(return_value=branch(RetrievalBranch.BM25)),
+        ),
+    )
+    result = await service(adapter).query_design_context_with_receipt(
+        header("bob"),
+        QueryDesignContextRequest(decision_question="How does the pod transition?"),
+    )
+    adapter._reranker.score.assert_not_awaited()
+    adapter._parent_context.expand.assert_not_awaited()
+    assert result.response.status is StrataStatus.INSUFFICIENT_EVIDENCE
+    assert result.stamp is not None and result.response.evidences == ()
+    assert result.dependencies == (dependency(obs),)
+    assert "3329" not in result.model_dump_json()
 
 
 @pytest.mark.asyncio
@@ -729,17 +984,69 @@ async def test_query_service_fail_closed_at_each_read_boundary(where):
     result = await service(adapter).query_design_context_with_receipt(
         header(), QueryDesignContextRequest(decision_question="why")
     )
-    assert result.response.status is StrataStatus.AUTH_OR_SERVICE_ERROR
-    assert (
-        result.stamp is None
-        and result.dependencies == ()
-        and result.response.evidences == ()
-    )
-    assert (
-        result.response.conflict_summary is None
-        and result.response.missing_decision is None
-    )
+    assert_empty_query_error(result)
     assert (
         "secret" not in result.model_dump_json()
         and "Unreleased body" not in result.model_dump_json()
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    ["dense", "bm25", "no_reranker", "uninitialized_bge", "degraded", "empty"],
+)
+async def test_search_children_distinguishes_provider_failure_from_empty_recall(
+    failure,
+):
+    obs = observation(3329)
+    row = provenance(obs, "child", "Relevant policy body.", parent_id="parent")
+    adapter, _, published = memory_adapter(
+        {"alice": auth_snapshot(obs)},
+        (row, provenance(obs, "parent", row["content"])),
+    )
+    hit = MilvusSearchHit(
+        chunk_id=row["chunk_id"],
+        parent_id=row["parent_id"],
+        chunk_type="TEXT_CHILD",
+        document_id=obs.physical_document_id,
+        revision_id=obs.physical_revision_id,
+        content=row["content"],
+        score=0.8,
+    )
+    adapter.embedding.identity = SimpleNamespace(dimension=2)
+    adapter.embedding.embed_query.return_value = (1.0, 0.0)
+    adapter.index.search_dense = AsyncMock(
+        return_value=() if failure == "empty" else (hit,)
+    )
+    adapter.index.search_bm25 = AsyncMock(return_value=())
+    if failure == "dense":
+        adapter.index.search_dense.side_effect = DependencyUnavailableError()
+    elif failure == "bm25":
+        adapter.index.search_bm25.side_effect = DependencyUnavailableError()
+    elif failure == "no_reranker":
+        adapter._reranker = None
+    elif failure == "uninitialized_bge":
+        adapter._reranker = BgeRerankerProvider(device="cuda")
+        adapter._reranker.score = AsyncMock(wraps=adapter._reranker.score)
+    elif failure == "degraded":
+        adapter._reranker.score.side_effect = RerankerUnavailableError()
+
+    result = await service(adapter).query_design_context_with_receipt(
+        header(),
+        QueryDesignContextRequest(decision_question="why"),
+    )
+    adapter.index.search_dense.assert_awaited_once()
+    assert adapter.index.search_bm25.await_count == (0 if failure == "dense" else 1)
+    adapter._parent_context.expand.assert_not_awaited()
+    if failure in {"uninitialized_bge", "degraded"}:
+        adapter._reranker.score.assert_awaited_once_with("why", (row["content"],))
+    if failure == "empty":
+        adapter._reranker.score.assert_not_awaited()
+        assert result.response.status is StrataStatus.INSUFFICIENT_EVIDENCE
+        assert result.response.evidences == () and result.response.missing_decision
+        assert result.stamp is not None and result.dependencies == ()
+        assert published == [((), None)]
+    else:
+        assert_empty_query_error(result)
+        assert published == []

@@ -8,9 +8,11 @@ from unittest.mock import AsyncMock
 import pytest
 from atlasrag.mcp.revalidation import McpEpochRevokedError
 from test_probe_and_acl import (
+    assert_empty_query_error,
     auth_snapshot,
     child,
     dependency,
+    frozen_kep,
     header,
     memory_adapter,
     observation,
@@ -411,6 +413,59 @@ def test_verifier_constructs_bounded_conflict_for_two_parents_of_same_kep():
         "\nAlpha\n\n" in explicit.conflict_summary
         and "\nBeta\n\n" in explicit.conflict_summary
     )
+
+
+@pytest.mark.asyncio
+async def test_conflict_receipt_rejects_unselected_kep_in_shared_prefix():
+    obs = observation(3329)
+    adapter, published = direct_adapter(obs, ("Alpha rule.", "Beta rule."))
+    verifier = AsyncMock(
+        return_value=(
+            judgement(
+                "parent0",
+                "parent1",
+                conflict_detected=True,
+                conflict_summary="KEP-3329/3939 gives two conflicting rules.",
+                conflict_excerpts=["Alpha rule.", "Beta rule."],
+            ),
+            4,
+        )
+    )
+    pipeline = service(
+        adapter,
+        settings(STRATA_ENABLE_LLM_VERIFIER="true"),
+        llm_verifier=SimpleNamespace(verify=verifier),
+    )
+    result = await pipeline.query_design_context_with_receipt(header(), request())
+    verifier.assert_awaited_once()
+    assert {parent.doc_id for parent in verifier.await_args.kwargs["parents"]} == {
+        obs.doc_id
+    }
+    assert_empty_query_error(result)
+    assert published == []
+
+
+def test_verifier_accepts_conflict_with_frozen_exit_code_interval():
+    doc = frozen_kep("3329")
+    excerpt = doc.readme_bytes.decode("utf-8").split("\n")[370]
+    assert "exit code in the 40-42 range" in excerpt
+    obs = observation(3329, blob_sha=doc.entry.blob_sha)
+    other = "Terminate immediately on these exit codes."
+    a, b = ranked(obs, "a", excerpt), ranked(obs, "b", other)
+    result = validate_verifier_output(
+        judgement(
+            "a",
+            "b",
+            conflict_detected=True,
+            conflict_summary="The rules disagree on retrying exit codes 40-42.",
+            conflict_excerpts=[excerpt, other],
+        ),
+        (a, b),
+        tokens=4,
+    )
+    assert result.status is StrataStatus.CONFLICT_DETECTED
+    assert result.evidences == (a.item, b.item)
+    assert excerpt in result.conflict_summary
 
 
 @pytest.mark.parametrize(

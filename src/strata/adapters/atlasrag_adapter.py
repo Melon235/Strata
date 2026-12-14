@@ -1119,6 +1119,8 @@ class AtlasRagAdapter:
                 )
                 if observation.doc_id != dep.doc_id:
                     raise McpEpochRevokedError
+            if not self._clock() < ctx.principal.expires_at_epoch_seconds:
+                raise McpAuthenticationError("Bearer token has expired.")
             yield conn, authorized
 
     @asynccontextmanager

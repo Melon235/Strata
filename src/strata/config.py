@@ -69,9 +69,18 @@ def load_strata_config(
     frozen = manifest.default_target_code
     commit = env.get("STRATA_TARGET_COMMIT", frozen.commit_sha)
     repo = env.get("STRATA_TARGET_REPO", frozen.repo)
+    same_target = (repo, commit) == (frozen.repo, frozen.commit_sha)
+    if not same_target:
+        missing = {
+            "STRATA_TARGET_COMMIT",
+            "STRATA_TARGET_COMMIT_TS",
+            "STRATA_TARGET_VERSION",
+        } - env.keys()
+        if missing:
+            raise ValueError("target change requires " + ", ".join(sorted(missing)))
     target = TargetSnapshotContext(
         repo=repo,
-        tag=frozen.tag if (repo, commit) == (frozen.repo, frozen.commit_sha) else None,
+        tag=frozen.tag if same_target else None,
         commit_sha=commit,
         commit_ts=int(env.get("STRATA_TARGET_COMMIT_TS", str(frozen.commit_ts))),
         version=env.get("STRATA_TARGET_VERSION", frozen.version),

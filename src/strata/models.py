@@ -643,21 +643,29 @@ def is_active_kep(
 
 
 _KEP_REFERENCE = re.compile(
-    r"(?<![A-Za-z0-9_])KEP-([0-9]+)(?![A-Za-z0-9_])"
-    r"|(?<![A-Za-z0-9])([0-9]+)-[a-z0-9][a-z0-9-]*"
-    r"|(?:/|\.\./)keps/[^/\s)]+/([0-9]+)(?![0-9])",
+    r"(?<![A-Za-z0-9_])KEP-(?P<prefixed>[0-9]+)(?![A-Za-z0-9_])"
+    r"(?P<parallel>(?:\s*/\s*(?:KEP-)?[0-9]+(?![A-Za-z0-9_]))*)"
+    r"|(?<![A-Za-z0-9_])(?P<slug>[0-9]+)-[a-z][a-z0-9-]*"
+    r"|(?:/|\.\./)keps/[^/\s)]+/(?P<path>[0-9]+)(?![0-9])",
     re.IGNORECASE | re.ASCII,
 )
 
 
 def extract_all_kep_references(text: str) -> frozenset[str]:
-    return frozenset(
-        f"KEP-{match[1] or match[2] or match[3]}"
-        for match in _KEP_REFERENCE.finditer(text)
-    )
+    numbers = set()
+    for match in _KEP_REFERENCE.finditer(text):
+        numbers.add(match["prefixed"] or match["slug"] or match["path"])
+        numbers.update(re.findall(r"[0-9]+", match["parallel"] or ""))
+    return frozenset(f"KEP-{number}" for number in numbers)
 
 
 def find_referenced_kep_ids(
     text: str, candidate_kep_ids: Collection[str]
 ) -> frozenset[str]:
-    return extract_all_kep_references(text).intersection(candidate_kep_ids)
+    candidates = set(candidate_kep_ids)
+    references = set(extract_all_kep_references(text))
+    for kep_id in candidates - references:
+        match = re.fullmatch(r"KEP-([0-9]+)", kep_id)
+        if match and re.search(rf"(?<![A-Za-z0-9_]){match[1]}(?![A-Za-z0-9_])", text):
+            references.add(kep_id)
+    return frozenset(references & candidates)
