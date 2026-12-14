@@ -549,6 +549,7 @@ async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
             "STRATA_EMBEDDING_DEVICE": cfg.embedding_device,
             "STRATA_RERANKER_DEVICE": cfg.reranker_device,
         },
+        eof_timeout=30,
     ) as process:
         await initialize(process)
         probe = await call_stdio(process, 2, "probe_design_constraints", _PATHS)

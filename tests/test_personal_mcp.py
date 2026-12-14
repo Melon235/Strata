@@ -322,7 +322,7 @@ raise SystemExit(main(["serve", "--transport", "stdio"]))
 
 
 @asynccontextmanager
-async def stdio_process(*arguments, environ=None):
+async def stdio_process(*arguments, environ=None, eof_timeout: float | None = None):
     env = (
         os.environ
         | {"HF_HUB_OFFLINE": "1", "PYTHONPATH": str(ROOT / "src")}
@@ -357,7 +357,8 @@ async def stdio_process(*arguments, environ=None):
             process.stdin.close()
             capture = asyncio.create_task(process.communicate())
             try:
-                async with asyncio.timeout(_STDIO_EOF_TIMEOUT):
+                timeout = _STDIO_EOF_TIMEOUT if eof_timeout is None else eof_timeout
+                async with asyncio.timeout(timeout):
                     stdout, stderr = await asyncio.shield(capture)
             except (TimeoutError, asyncio.CancelledError) as exc:
                 diagnostic = failure if failure is not None else exc
