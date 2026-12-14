@@ -5,16 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "strata"
 version = "0.1.0"
-description = "面向 Coding Agent 的工程设计上下文 MCP 服务"
+description = "Local engineering design context for personal projects"
 readme = "README.md"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "atlasrag>=1.0.0",
     "mcp>=2.3.0,<3.0.0",
-    "pyjwt>=2.10",
     "pyyaml>=6",
     "pydantic>=2.12.0,<3.0.0",
 ]
+
+[project.scripts]
+strata = "strata.cli:main"
 
 [dependency-groups]
 dev = ["pytest", "ruff", "mypy"]

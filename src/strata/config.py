@@ -1,79 +1,54 @@
-"""Trusted host settings for the Strata read pipeline."""
+"""Configuration shared by the offline CLI and the MCP transports."""
 
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, field_validator
 
-from strata.models import (
-    FrozenModel,
-    FrozenSnapshotManifest,
-    GitSha,
-    Nonblank,
-    Timestamp,
-    parse_milestone_version,
-)
+from strata.models import FrozenModel, Nonblank, PathPattern
 
-_MANIFEST = Path("data/snapshots/manifest.json")
-_PROBE_MAP = Path("data/probe_map.yaml")
-
-
-class TargetSnapshotContext(FrozenModel):
-    repo: Nonblank
-    tag: Nonblank | None = None
-    commit_sha: GitSha
-    commit_ts: Timestamp
-    version: Nonblank
-
-    @model_validator(mode="after")
-    def check_version(self) -> Self:
-        if parse_milestone_version(self.version) is None:
-            raise ValueError("invalid target version")
-        return self
+LoopbackHost = Literal["127.0.0.1", "localhost", "::1"]
 
 
 class StrataConfig(FrozenModel):
-    token_budget: Annotated[int, Field(ge=1)] = 1800
+    postgres_dsn: Nonblank = Field(
+        default="postgresql://strata:strata@127.0.0.1:15432/strata", repr=False
+    )
+    milvus_uri: Nonblank = Field(default="http://127.0.0.1:29530", repr=False)
+    milvus_collection: Annotated[
+        str, Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]{0,254}$")
+    ] = "strata_personal"
+    docs_dir: Path = Path("docs")
+    data_dir: Path = Path(".strata-data")
+    probe_map_path: Path | None = None
+    exclude_globs: tuple[PathPattern, ...] = ()
+    token_budget: Annotated[int, Field(ge=100, le=16000)] = 1800
     rerank_min_score: Annotated[float, Field(ge=0, le=1)] = 0.35
     include_alternatives: bool = True
-    enable_llm_router: bool = False
-    enable_llm_verifier: bool = False
-    llm_base_url: str | None = None
-    llm_api_key: SecretStr | None = None
-    llm_model: str | None = None
-    llm_timeout_sec: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 4.0
-    snapshot_manifest: Path = _MANIFEST
-    probe_map_path: Path = _PROBE_MAP
-    jwt_secret: SecretStr
-    jwt_issuer: Nonblank = "strata-local"
-    jwt_audience: Nonblank = "strata-mcp"
-    jwt_clock_skew_sec: Literal[0] = 0
-    jwt_max_ttl_sec: Annotated[int, Field(ge=1, le=86400)] = 3600
-    target: TargetSnapshotContext
-    postgres_dsn: Nonblank = Field(repr=False)
-    milvus_uri: Nonblank = "http://127.0.0.1:29530"
-    redis_url: Nonblank = "redis://127.0.0.1:16379/0"
     embedding_device: Nonblank = "cuda"
     reranker_device: Nonblank = "cuda"
-    evidence_cache_enabled: bool = True
-    evidence_cache_ttl_sec: Annotated[int, Field(ge=1, le=86400)] = 300
-    cache_recovery_interval_sec: Annotated[float, Field(gt=0, allow_inf_nan=False)] = (
-        10.0
-    )
-    cache_redis_timeout_sec: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 2.0
-    mcp_host: Nonblank = "127.0.0.1"
+    mcp_host: LoopbackHost = "127.0.0.1"
     mcp_port: Annotated[int, Field(ge=1, le=65535)] = 8080
     mcp_mount_path: Nonblank = "/mcp"
-    mcp_allowed_hosts: tuple[Nonblank, ...] = ("127.0.0.1:*", "localhost:*")
+    mcp_allowed_hosts: tuple[Nonblank, ...] = ("127.0.0.1:*", "localhost:*", "[::1]:*")
     mcp_allowed_origins: tuple[Nonblank, ...] = (
         "http://127.0.0.1:*",
         "http://localhost:*",
+        "http://[::1]:*",
     )
     mcp_max_request_bytes: Annotated[int, Field(ge=1024, le=1_048_576)] = 65_536
     mcp_max_response_bytes: Annotated[int, Field(ge=1024, le=33_554_432)] = 1_048_576
-    mcp_send_timeout_sec: Annotated[float, Field(gt=0, allow_inf_nan=False)] = 5.0
+
+    @field_validator("reranker_device")
+    @classmethod
+    def require_cuda(cls, value: str) -> str:
+        if not re.fullmatch(r"cuda(?::[0-9]+)?", value):
+            raise ValueError("BGE reranking requires a CUDA device (cuda or cuda:N)")
+        return value
 
     @field_validator("mcp_mount_path")
     @classmethod
@@ -82,53 +57,47 @@ class StrataConfig(FrozenModel):
             raise ValueError("invalid MCP mount path")
         return path
 
-    @field_validator("mcp_allowed_hosts", "mcp_allowed_origins", mode="before")
+    @field_validator(
+        "mcp_allowed_hosts", "mcp_allowed_origins", "exclude_globs", mode="before"
+    )
     @classmethod
-    def split_allowlist(cls, value: object) -> object:
+    def split_csv(cls, value: object) -> object:
         if isinstance(value, str):
-            return tuple(item.strip() for item in value.split(","))
+            return tuple(item.strip() for item in value.split(",")) if value else ()
         return value
 
+    @field_validator("milvus_uri")
+    @classmethod
+    def check_milvus_uri(cls, uri: str) -> str:
+        milvus_endpoint(uri)
+        return uri
 
-def load_strata_config(
-    environ: Mapping[str, str] | None = None, *, workspace: Path | None = None
+
+def milvus_endpoint(uri: str) -> str:
+    parsed = urlsplit(uri)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Milvus URI must name an HTTP or HTTPS endpoint")
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise ValueError(
+            "Milvus URI must be an endpoint without a database path or query"
+        )
+    host = parsed.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parsed.port or (443 if parsed.scheme == "https" else 19530)
+    return f"{parsed.scheme.lower()}://{host}:{port}"
+
+
+def load_config(
+    environ: Mapping[str, str] | None = None, **overrides: object
 ) -> StrataConfig:
     env = os.environ if environ is None else environ
-    root = Path.cwd() if workspace is None else workspace.resolve()
-    manifest_path = root / env.get("STRATA_SNAPSHOT_MANIFEST", str(_MANIFEST))
-    manifest = FrozenSnapshotManifest.model_validate_json(manifest_path.read_bytes())
-    frozen = manifest.default_target_code
-    commit = env.get("STRATA_TARGET_COMMIT", frozen.commit_sha)
-    repo = env.get("STRATA_TARGET_REPO", frozen.repo)
-    same_target = (repo, commit) == (frozen.repo, frozen.commit_sha)
-    if not same_target:
-        missing = {
-            "STRATA_TARGET_COMMIT",
-            "STRATA_TARGET_COMMIT_TS",
-            "STRATA_TARGET_VERSION",
-        } - env.keys()
-        if missing:
-            raise ValueError("target change requires " + ", ".join(sorted(missing)))
-    target = TargetSnapshotContext(
-        repo=repo,
-        tag=frozen.tag if same_target else None,
-        commit_sha=commit,
-        commit_ts=int(env.get("STRATA_TARGET_COMMIT_TS", str(frozen.commit_ts))),
-        version=env.get("STRATA_TARGET_VERSION", frozen.version),
-    )
     values: dict[str, object] = {
         name: env[key]
         for name in StrataConfig.model_fields
         if (key := f"STRATA_{name.upper()}") in env
-        and name
-        not in {"target", "snapshot_manifest", "probe_map_path", "jwt_clock_skew_sec"}
     }
-    return StrataConfig.model_validate(
-        dict(
-            values,
-            target=target,
-            snapshot_manifest=manifest_path,
-            probe_map_path=root / env.get("STRATA_PROBE_MAP_PATH", str(_PROBE_MAP)),
-            jwt_clock_skew_sec=int(env.get("STRATA_JWT_CLOCK_SKEW_SEC", "0")),
-        )
+    values.update(
+        {name: value for name, value in overrides.items() if value is not None}
     )
+    return StrataConfig.model_validate(values)

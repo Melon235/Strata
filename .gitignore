@@ -8,6 +8,7 @@ __pycache__/
 *.egg-info/
 build/
 dist/
+.strata-data/
 
 # Discarded legacy draft (not part of Strata)
 docs/engineering-context-mcp-design.md

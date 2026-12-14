@@ -1,18 +1,10 @@
-# Engineering Design Context Rules (Strata · Tier 1)
+# Engineering Design Context Rules · Strata Personal
 
-Use the read-only Strata MCP tools to check engineering design contracts before changing Kubernetes behavior.
+Before changing a behavioral contract, call `probe_design_constraints` with the affected repository-relative paths. When a constraint applies and the requested behavior remains ambiguous, call `query_design_context` with one concrete decision question, exact identifiers in `symbols`, and the affected paths in `file_paths`. Skip the tools for wording, formatting, and local refactors that preserve behavior.
 
-| Target path or change scope | Required action before editing |
-|---|---|
-| `pkg/controller/job/**` | Call `probe_design_constraints` first. If constraints apply and local code and tests leave the behavior ambiguous, call `query_design_context`. |
-| `pkg/apis/batch/v1/**` | Call `probe_design_constraints` first. Check cross-field defaults and validation contracts with `query_design_context` before changing defaults. |
-| Cross-module state transitions or API compatibility fixes | Probe the affected `file_paths`. Query when the decision is ambiguous. |
-| Local comments, log wording, formatting or single-file helper refactors | Skip Strata MCP. |
+Use `mode="auto"` for implementation decisions. Select `mode="history"` only for an explicitly requested historical rationale.
 
-Ask one concrete decision question or edge case per query. Put exact identifiers in `symbols` and affected paths in `file_paths`. Use `mode="history"` only for an explicitly requested historical rationale. Use `mode="auto"` for implementation decisions.
-
-- `OK` — check the patch and tests against the cited normative clauses and exceptions. Use `rejected_alternatives` to understand why an approach was rejected.
-- `INSUFFICIENT_EVIDENCE` — ask for the missing design decision or proceed from local code and tests with a stated assumption.
-- `EXPIRED_OR_DRAFT_ONLY` — base implementation on current local contracts and state the assumption if no current evidence settles the decision.
-- `CONFLICT_DETECTED` — present both excerpts for resolution. In unattended work, record the assumption used in the patch summary.
-- `AUTH_OR_SERVICE_ERROR` — treat Strata evidence as unavailable. Follow local code and tests and disclose any assumption that affects the change.
+- `OK` — use the complete cited sections and their exceptions to check the patch and tests. Read `rejected_alternatives` as design rationale.
+- `INSUFFICIENT_EVIDENCE` — ask for the missing decision or state the assumption used to proceed from local code and tests.
+- `EXPIRED_OR_DRAFT_ONLY` — base implementation on current contracts and disclose any assumption needed to resolve the decision.
+- `SERVICE_ERROR` — proceed from local code and tests when they settle the decision. State any assumption that affects behavior.
