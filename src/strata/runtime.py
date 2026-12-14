@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import gc
+import sys
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -198,13 +200,27 @@ async def open_milvus(config: StrataConfig) -> AsyncIterator[MilvusConnection]:
             await settled_operation(asyncio.to_thread(client.close))
 
 
+def _collect_model_memory() -> None:
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 @asynccontextmanager
 async def open_embedding(config: StrataConfig) -> AsyncIterator[QwenEmbeddingProvider]:
     from atlasrag.providers.embedding.qwen import QwenEmbeddingProvider
 
     model = QwenEmbeddingProvider(device=config.embedding_device)
-    await model.initialize(allow_download=False)
-    yield model
+    try:
+        await model.initialize(allow_download=False)
+        yield model
+    finally:
+        # The pinned provider has no unload method. Discard the loaded state
+        # even if an ingestion or retrieval caller still references the provider.
+        model._loaded = None
+        del model
+        _collect_model_memory()
 
 
 @asynccontextmanager
@@ -212,8 +228,13 @@ async def open_reranker(config: StrataConfig) -> AsyncIterator[BgeRerankerProvid
     from atlasrag.providers.reranker.bge import BgeRerankerProvider
 
     model = BgeRerankerProvider(device=config.reranker_device)
-    await model.initialize(allow_download=False)
-    yield model
+    try:
+        await model.initialize(allow_download=False)
+        yield model
+    finally:
+        model._loaded = None
+        del model
+        _collect_model_memory()
 
 
 class PersonalRuntime:

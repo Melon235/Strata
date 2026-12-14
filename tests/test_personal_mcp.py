@@ -1,12 +1,14 @@
 import asyncio
+import builtins
 import json
 import os
+import signal
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
@@ -21,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _HEADERS = {"accept": "application/json, text/event-stream"}
 _PROBE_ARGS = {"file_paths": ["src/a.py"]}
 _QUERY_ARGS = {"decision_question": "What behavior does the design require?"}
+_STDIO_EOF_TIMEOUT = 8
 
 
 def tool_call(name, arguments):
@@ -54,6 +57,66 @@ def test_ipv6_loopback_and_cuda_contract():
 
     with pytest.raises(ValidationError, match="requires a CUDA"):
         StrataConfig(reranker_device="cpu")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cuda_available", [None, False, True])
+async def test_model_contexts_release_cuda_cache_without_importing_torch(
+    monkeypatch, cuda_available
+):
+    from atlasrag.providers.embedding.qwen import QwenEmbeddingProvider
+    from atlasrag.providers.reranker.bge import BgeRerankerProvider
+
+    providers = []
+    load_error = None
+
+    async def initialize(provider, *, allow_download):
+        assert not allow_download
+        providers.append(provider)
+        provider._loaded = object()
+        if load_error is not None:
+            raise load_error
+
+    monkeypatch.setattr(QwenEmbeddingProvider, "initialize", initialize)
+    monkeypatch.setattr(BgeRerankerProvider, "initialize", initialize)
+
+    def empty_cache():
+        assert all(provider._loaded is None for provider in providers)
+
+    release = Mock(side_effect=empty_cache)
+    if cuda_available is None:
+        monkeypatch.delitem(sys.modules, "torch", raising=False)
+    else:
+        monkeypatch.setitem(
+            sys.modules,
+            "torch",
+            SimpleNamespace(
+                cuda=SimpleNamespace(
+                    is_available=lambda: cuda_available, empty_cache=release
+                )
+            ),
+        )
+    original_import = builtins.__import__
+
+    def deny_torch_import(name, *args, **kwargs):
+        assert name.split(".", 1)[0] != "torch", "model cleanup imported torch"
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", deny_torch_import)
+    factories = (runtime.open_embedding, runtime.open_reranker)
+    for factory in factories:
+        async with factory(StrataConfig()) as provider:
+            assert provider._loaded is not None
+        assert provider._loaded is None
+
+    load_error = RuntimeError("initialization failed")
+    for factory in factories:
+        with pytest.raises(RuntimeError, match="initialization failed") as raised:
+            async with factory(StrataConfig()):
+                pytest.fail("failed model initialization entered the context")
+        assert raised.value is load_error
+        assert providers[-1]._loaded is None
+    assert release.call_count == (4 if cuda_available else 0)
 
 
 def test_compose_is_four_services_on_loopback_and_has_no_required_environment():
@@ -282,18 +345,62 @@ async def stdio_process(*arguments, environ=None):
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
+    failure = None
     try:
         yield process
+    except BaseException as exc:
+        failure = exc
+        raise
     finally:
-        process.stdin.close()
+        stderr = b""
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=8)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            raise
-        assert stdout == b"", stdout
-        assert process.returncode == 0, stderr.decode(errors="replace")
+            process.stdin.close()
+            capture = asyncio.create_task(process.communicate())
+            try:
+                async with asyncio.timeout(_STDIO_EOF_TIMEOUT):
+                    stdout, stderr = await asyncio.shield(capture)
+            except (TimeoutError, asyncio.CancelledError) as exc:
+                diagnostic = failure if failure is not None else exc
+                with suppress(ProcessLookupError):
+                    process.kill()
+                diagnostic.add_note("Sent SIGKILL to the stdio server during teardown")
+                try:
+                    async with asyncio.timeout(2):
+                        _, stderr = await capture
+                except TimeoutError:
+                    diagnostic.add_note("Timed out draining stdio after SIGKILL")
+                raise
+            assert stdout == b"", stdout
+            assert process.returncode == 0, f"stdio server exited {process.returncode}"
+        except (Exception, asyncio.CancelledError) as cleanup:
+            if failure is None:
+                failure = cleanup
+                raise
+            failure.add_note(f"stdio teardown raised {cleanup!r}")
+        finally:
+            if failure is not None and stderr:
+                failure.add_note(
+                    "stdio stderr tail:\n" + stderr[-4096:].decode(errors="replace")
+                )
+
+
+@pytest.mark.asyncio
+async def test_stdio_teardown_keeps_request_timeout_and_captures_stderr(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "_STDIO_EOF_TIMEOUT", 0.05)
+    request_error = TimeoutError("query timed out")
+    child = (
+        "import sys, time\n"
+        "print('diagnostic before shutdown', file=sys.stderr, flush=True)\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    with pytest.raises(TimeoutError, match="query timed out") as raised:
+        async with stdio_process("-c", child) as process:
+            assert await asyncio.wait_for(process.stdout.readline(), 5) == b"ready\n"
+            raise request_error
+    assert raised.value is request_error
+    assert process.returncode == -signal.SIGKILL
+    assert any("diagnostic before shutdown" in note for note in request_error.__notes__)
 
 
 async def send_stdio(process, message):

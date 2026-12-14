@@ -31,7 +31,7 @@ from strata.config import StrataConfig
 from strata.ingestion import ingest as ingestion
 from strata.ingestion.schema import PERSONAL_DOMAIN, PersonalCatalog
 from strata.mcp_server import create_http_app
-from strata.runtime import open_milvus
+from strata.runtime import open_embedding, open_milvus
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio(loop_scope="module")]
 _PATHS = {"file_paths": ["src/retry/controller.py"]}
@@ -63,19 +63,6 @@ def endpoints():
                 f"Personal integration socket {host}:{port} unavailable ({type(error).__name__})"
             )
     return postgres, milvus
-
-
-@pytest_asyncio.fixture(scope="module", loop_scope="module")
-async def qwen(endpoints):
-    import torch
-
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA is required for Personal acceptance")
-    provider = QwenEmbeddingProvider(
-        device=os.getenv("STRATA_TEST_EMBEDDING_DEVICE", "cuda")
-    )
-    await provider.initialize(allow_download=False)
-    return provider
 
 
 @asynccontextmanager
@@ -127,20 +114,19 @@ class Workspace:
 
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def workspace(tmp_path, endpoints, qwen, monkeypatch):
+async def workspace(tmp_path, endpoints, monkeypatch):
+    import torch
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required for Personal acceptance")
     embeds = []
-    original = qwen.embed
+    original = QwenEmbeddingProvider.embed
 
-    async def embed(texts):
+    async def embed(provider, texts):
         embeds.extend(texts)
-        return await original(texts)
+        return await original(provider, texts)
 
-    @asynccontextmanager
-    async def embedding(_config):
-        yield qwen
-
-    monkeypatch.setattr(qwen, "embed", embed)
-    monkeypatch.setattr(ingestion, "open_embedding", embedding)
+    monkeypatch.setattr(QwenEmbeddingProvider, "embed", embed)
     async with new_database(endpoints[0]) as dsn:
         config = StrataConfig(
             postgres_dsn=dsn,
@@ -163,6 +149,19 @@ async def workspace(tmp_path, endpoints, qwen, monkeypatch):
                     )
 
 
+@pytest_asyncio.fixture(loop_scope="module")
+async def reuse_ingestion_embedding(workspace, monkeypatch):
+    """Reuse Qwen within a sync test with many ingestion runs."""
+    async with open_embedding(workspace.config) as provider:
+        @asynccontextmanager
+        async def embedding(_config):
+            yield provider
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ingestion, "open_embedding", embedding)
+            yield
+
+
 def _kep(root):
     readme = write(root, "kep/README.md", _SOURCE)
     sidecar = write(
@@ -181,6 +180,7 @@ async def _actions(config, **kwargs):
     return [row.action for row in await ingestion.ingest(config, **kwargs)]
 
 
+@pytest.mark.usefixtures("reuse_ingestion_embedding")
 async def test_empty_database_and_full_incremental_sync(workspace):
     cfg = workspace.config
     readme, sidecar = _kep(cfg.docs_dir)
@@ -266,6 +266,7 @@ async def test_empty_database_and_full_incremental_sync(workspace):
     )
 
 
+@pytest.mark.usefixtures("reuse_ingestion_embedding")
 async def test_recovery_before_and_after_vendor_publish_and_during_projection_and_delete(
     workspace, monkeypatch
 ):
@@ -362,6 +363,7 @@ async def test_recovery_before_and_after_vendor_publish_and_during_projection_an
     assert await _actions(cfg) == ["deleted"]
 
 
+@pytest.mark.usefixtures("reuse_ingestion_embedding")
 async def test_binding_and_whole_batch_rejection_with_live_backends(
     workspace, monkeypatch
 ):
@@ -433,6 +435,7 @@ async def test_binding_and_whole_batch_rejection_with_live_backends(
     )
 
 
+@pytest.mark.usefixtures("reuse_ingestion_embedding")
 async def test_bound_published_workspace_rejects_missing_or_empty_collection(workspace):
     cfg = workspace.config
     _kep(cfg.docs_dir)
@@ -529,6 +532,7 @@ async def test_live_http_and_unassisted_stdio_cite_frozen_bytes(workspace):
                     result["evidences"][0]["content_sha256"]
                     == sha256(path.read_bytes()).hexdigest()
                 )
+    # Ingestion and HTTP own separate model contexts that have both exited.
     async with stdio_process(
         "-m",
         "strata",
