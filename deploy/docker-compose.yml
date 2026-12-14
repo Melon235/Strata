@@ -42,8 +42,14 @@ x-runtime-files: &runtime-files
   - ../data/probe_map.yaml:/app/data/probe_map.yaml:ro
   - &qwen-blobs "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/models--Qwen--Qwen3-Embedding-0.6B/blobs:/models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs:ro"
   - &qwen-snapshot "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/models--Qwen--Qwen3-Embedding-0.6B/snapshots/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3:/models/hub/models--Qwen--Qwen3-Embedding-0.6B/snapshots/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3:ro"
+  # The repository blob links for these files resolve into the shared hub store.
+  - &qwen-shared-model "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/blobs/f2/f26bc1cc8f0165387549ed9f0c32730b050c188d06acd72375c2bb7c2ab1381d:/models/hub/blobs/f2/f26bc1cc8f0165387549ed9f0c32730b050c188d06acd72375c2bb7c2ab1381d:ro"
+  - &qwen-shared-tokenizer "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/blobs/7f/7f7828f2f177a8fecc364286be9c2c09ea5c1890f3c6f6b4c0ef6aa5f57d44c5:/models/hub/blobs/7f/7f7828f2f177a8fecc364286be9c2c09ea5c1890f3c6f6b4c0ef6aa5f57d44c5:ro"
   - "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/models--BAAI--bge-reranker-v2-m3/blobs:/models/hub/models--BAAI--bge-reranker-v2-m3/blobs:ro"
   - "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/models--BAAI--bge-reranker-v2-m3/snapshots/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e:/models/hub/models--BAAI--bge-reranker-v2-m3/snapshots/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e:ro"
+  - "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/blobs/a6/a6f245d5141ef77b3b89d7b7b9abc5ffcc095aad2908a46268b077c87d7319b6:/models/hub/blobs/a6/a6f245d5141ef77b3b89d7b7b9abc5ffcc095aad2908a46268b077c87d7319b6:ro"
+  - "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/blobs/8b/8b03b9e079abc849bdd27d0942fa6a77f9e7836db188512be97e4b3d52f415a8:/models/hub/blobs/8b/8b03b9e079abc849bdd27d0942fa6a77f9e7836db188512be97e4b3d52f415a8:ro"
+  - "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}/blobs/9e/9ed473ea2f42f1bab57bc585c3a90e9eb52ad04c8c15607e59006635dd305847:/models/hub/blobs/9e/9ed473ea2f42f1bab57bc585c3a90e9eb52ad04c8c15607e59006635dd305847:ro"
 
 services:
   postgres:
@@ -206,6 +212,8 @@ services:
       - materialized:/app/data/snapshots/materialized
       - *qwen-blobs
       - *qwen-snapshot
+      - *qwen-shared-model
+      - *qwen-shared-tokenizer
     networks: [strata-backend]
 
   agent-sandbox:

@@ -2,13 +2,15 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
-from pathlib import Path
+from contextlib import AsyncExitStack, asynccontextmanager
+from fnmatch import fnmatchcase
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import yaml
 from atlasrag.domain.errors import (
     DependencyTimeoutError,
     DependencyUnavailableError,
@@ -28,6 +30,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from test_probe_and_acl import (
     NOW,
+    ROOT,
     dependency,
     header,
     observation,
@@ -195,6 +198,101 @@ def query_entries(redis):
         for key, value in redis.data.items()
         if key.startswith("strata:mcp:evidence:query:")
     }
+
+
+def test_compose_binds_only_required_shared_model_blobs():
+    compose = yaml.safe_load(
+        (ROOT / "deploy/docker-compose.yml").read_text(encoding="utf-8")
+    )
+    cache_root = "${STRATA_HF_HUB_CACHE:-${HOME}/.cache/huggingface/hub}"
+    qwen = (
+        "f2/f26bc1cc8f0165387549ed9f0c32730b050c188d06acd72375c2bb7c2ab1381d",
+        "7f/7f7828f2f177a8fecc364286be9c2c09ea5c1890f3c6f6b4c0ef6aa5f57d44c5",
+    )
+    bge = (
+        "a6/a6f245d5141ef77b3b89d7b7b9abc5ffcc095aad2908a46268b077c87d7319b6",
+        "8b/8b03b9e079abc849bdd27d0942fa6a77f9e7836db188512be97e4b3d52f415a8",
+        "9e/9ed473ea2f42f1bab57bc585c3a90e9eb52ad04c8c15607e59006635dd305847",
+    )
+    for service, required in (("strata-ingest", qwen), ("strata-mcp", qwen + bge)):
+        shared = []
+        for bind in compose["services"][service]["volumes"]:
+            source, destination = bind.rsplit(":/", 1)
+            target, _, mode = destination.partition(":")
+            assert source.rstrip("/") not in {cache_root, cache_root + "/blobs"}
+            assert not source.rstrip("/").endswith(("/huggingface", "/huggingface/hub"))
+            assert target.rstrip("/") not in {
+                "models",
+                "models/hub",
+                "models/hub/blobs",
+            }
+            if service == "strata-mcp":
+                assert "raw" not in PurePosixPath(source).parts
+                assert "raw" not in PurePosixPath(target).parts
+            if target.startswith("models/hub/blobs/"):
+                shared.append((source, target, mode))
+        assert sorted(shared) == sorted(
+            (f"{cache_root}/blobs/{blob}", f"models/hub/blobs/{blob}", "ro")
+            for blob in required
+        )
+
+
+def _matches_docker_pattern(pattern, path):
+    if not pattern:
+        return not path
+    head, tail = pattern[0], pattern[1:]
+    if head == "**":
+        return any(
+            _matches_docker_pattern(tail, path[i:]) for i in range(len(path) + 1)
+        )
+    return (
+        bool(path)
+        and fnmatchcase(path[0], head)
+        and _matches_docker_pattern(tail, path[1:])
+    )
+
+
+def test_dockerignore_keeps_build_inputs_and_excludes_corpus_and_evaluations():
+    rules = (
+        (ROOT / "deploy/Dockerfile.dockerignore")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    included = (
+        "README.md",
+        "pyproject.toml",
+        "src/strata/mcp_server.py",
+        "data/probe_map.yaml",
+        "data/snapshots/manifest.json",
+        "vendor/AtlasRAG/README.md",
+        "vendor/AtlasRAG/pyproject.toml",
+        "vendor/AtlasRAG/alembic.ini",
+        "vendor/AtlasRAG/migrations/versions/20261207_0003_stage13_document_epoch.py",
+        "vendor/AtlasRAG/src/atlasrag/runtime/cache_freshness.py",
+    )
+    excluded = (
+        "vendor/AtlasRAG/docs/stages/stage-09-diagnostic-50/evaluation_panel_20_gold.json",
+        "vendor/AtlasRAG/docs/stages/stage-09-deepeval-run/production_captures.jsonl",
+        "vendor/AtlasRAG/benchmarks/evaluation/capture.py",
+        "data/snapshots/raw/frozen/keps/test/README.md",
+        "data/snapshots/private.json",
+        "data/private.json",
+        "vendor/other/private.json",
+    )
+    for paths, expect_excluded in ((included, False), (excluded, True)):
+        for path in paths:
+            parts = PurePosixPath(path).parts
+            parents = tuple(parts[:i] for i in range(1, len(parts) + 1))
+            is_excluded = False
+            # Docker matches the path or a parent, and the last matching rule wins.
+            for line in rules:
+                rule = line.strip()
+                if not rule or rule.startswith("#"):
+                    continue
+                pattern = PurePosixPath(rule.removeprefix("!").strip("/")).parts
+                if any(_matches_docker_pattern(pattern, parent) for parent in parents):
+                    is_excluded = not rule.startswith("!")
+            assert is_excluded == expect_excluded, path
 
 
 def test_config_limits_and_comma_separated_allowlists():
@@ -897,6 +995,69 @@ async def raw_call(app, send):
         queued.get,
         send,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hit", [True, False], ids=["hit-publication", "miss-write"])
+async def test_fence_read_completion_propagates_external_cancellation(hit):
+    env = await cached_pipeline()
+    if hit:
+        warm = await env.service.query_design_context_with_receipt(header(), QUERY)
+        assert warm.cache_status == "MISS"
+    env.redis.cas.reset_mock()
+    env.cache.put_query = AsyncMock(wraps=env.cache.put_query)
+    at_fence = asyncio.Event()
+    held_by = []
+    messages = []
+
+    @asynccontextmanager
+    async def gate():
+        held_by.append(asyncio.current_task())
+        try:
+            yield
+        finally:
+            assert held_by.pop() is asyncio.current_task()
+
+    async def revalidate(ctx, *, dependencies, publication):
+        await publication.enter_async_context(gate())
+
+    get_fence = env.cache.get_write_fence
+
+    async def wake_canceller_before_return():
+        fence = await get_fence()
+        if held_by:
+            at_fence.set()
+            if asyncio.current_task() is held_by[-1]:
+                # Give the canceller a turn during an inline read. A child
+                # read completes immediately while its caller still waits.
+                await asyncio.sleep(0)
+        return fence
+
+    async def send(message):
+        messages.append(message)
+
+    env.adapter.revalidate_before_publication.side_effect = revalidate
+    env.cache.get_write_fence = wake_canceller_before_return
+    async with AsyncExitStack() as stack:
+        if hit:
+            app, _ = await stack.enter_async_context(serving(env))
+            call = raw_call(app, send)
+        else:
+            call = env.service.query_design_context_for_delivery(header(), QUERY)
+        async with asyncio.timeout(2), asyncio.TaskGroup() as requests:
+            request = requests.create_task(call)
+            await at_fence.wait()
+            assert held_by == [request]
+            assert bool(env.service._single_flight._pending) == (not hit)
+            assert request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+    assert request.cancelled()
+    assert not held_by and not env.service._single_flight._pending
+    assert not messages
+    env.cache.put_query.assert_not_awaited()
+    env.redis.cas.assert_not_awaited()
+    assert env.adapter.search_children.await_count == 1
 
 
 @pytest.mark.asyncio

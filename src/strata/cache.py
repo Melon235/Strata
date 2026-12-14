@@ -399,7 +399,8 @@ async def read_write_fence(
     store: StrataEvidenceCacheStore, timeout_sec: float
 ) -> str | None:
     with _normalize_redis_io():
-        fence = await asyncio.wait_for(store.get_write_fence(), timeout=timeout_sec)
+        async with asyncio.timeout(timeout_sec):
+            fence = await store.get_write_fence()
     return fence
 
 

@@ -3,12 +3,8 @@
 !pyproject.toml
 !src/
 !src/**
-!data/
 !data/probe_map.yaml
-!data/snapshots/
 !data/snapshots/manifest.json
-!vendor/
-!vendor/AtlasRAG/
 !vendor/AtlasRAG/README.md
 !vendor/AtlasRAG/pyproject.toml
 !vendor/AtlasRAG/alembic.ini
