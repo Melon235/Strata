@@ -1,0 +1,39 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from strata-ctx-check.SfpaFR.Dockerfile
+#1 transferring dockerfile: 1.73kB 0.1s done
+#1 DONE 0.1s
+
+#2 [internal] load metadata for docker.io/library/python:3.12
+#2 DONE 0.1s
+
+#3 [internal] load build context
+#3 DONE 0.0s
+
+#4 [1/3] FROM docker.io/library/python:3.12@sha256:17b9724493d916f56565c131f389faff2597f46dec6ce09516f95125bc9f519f
+#4 resolve docker.io/library/python:3.12@sha256:17b9724493d916f56565c131f389faff2597f46dec6ce09516f95125bc9f519f 0.1s done
+#4 CACHED
+
+#3 [internal] load build context
+#3 transferring context: 890.52kB 0.1s
+#3 transferring context: 1.78MB 0.3s done
+#3 DONE 0.3s
+
+#5 [2/3] COPY . /ctx
+#5 DONE 0.2s
+
+#6 [3/3] RUN python - <<'PY'
+#6 1.070 Real BuildKit context verified: 10 required present, 7 excluded absent
+#6 DONE 1.1s
+
+#7 exporting to image
+#7 exporting layers
+#7 exporting layers 0.2s done
+#7 exporting manifest sha256:170c55c8cc95ea91296d8218a6ccf98571506b06f5af44f38f5dfe56950beb5d 0.0s done
+#7 exporting config sha256:05603b63ab12b6fa2f9ae7e2c822214754854f19b408e3de8511e4e34aaa4e60 0.0s done
+#7 exporting attestation manifest sha256:b99d5483f47459f5e580d9dd09481f6027d2ba43f5fe6aaabb69d069e6930768 0.0s done
+#7 exporting manifest list sha256:7fc9278763728babae77e7147702c0201244e7d49a1e61cf793ea1f7caec796c
+#7 exporting manifest list sha256:7fc9278763728babae77e7147702c0201244e7d49a1e61cf793ea1f7caec796c 0.0s done
+#7 naming to moby-dangling@sha256:7fc9278763728babae77e7147702c0201244e7d49a1e61cf793ea1f7caec796c done
+#7 unpacking to moby-dangling@sha256:7fc9278763728babae77e7147702c0201244e7d49a1e61cf793ea1f7caec796c 0.1s done
+#7 DONE 0.5s

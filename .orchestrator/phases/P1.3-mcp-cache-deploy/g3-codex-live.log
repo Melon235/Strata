@@ -1,0 +1,42 @@
+=== 1. Verify frozen M1 corpus & Alice/Bob ACL ===
+Loading weights:   0%|          | 0/310 [00:00<?, ?it/s]Loading weights:   7%|▋         | 23/310 [00:00<00:01, 228.89it/s]Loading weights:  23%|██▎       | 70/310 [00:00<00:00, 351.71it/s]Loading weights:  43%|████▎     | 132/310 [00:00<00:00, 460.50it/s]Loading weights:  58%|█████▊    | 181/310 [00:00<00:00, 458.47it/s]Loading weights:  78%|███████▊  | 241/310 [00:00<00:00, 501.29it/s]Loading weights:  94%|█████████▍| 292/310 [00:00<00:00, 491.59it/s]Loading weights: 100%|██████████| 310/310 [00:00<00:00, 484.38it/s]
+Ingest OK: snapshot=m1-3dec25b3d2f6 created=0 reused=3
+=== 2. Start live strata.mcp_server on 127.0.0.1:18080 ===
+{"status":"ok","service":"strata-mcp"}
+=== 3.0 Codex CLI mcp list/get for alice ===
+Name    Url                         Bearer Token Env Var  Status   Auth        
+strata  http://127.0.0.1:18080/mcp  STRATA_MCP_TOKEN      enabled  Bearer token
+strata
+  enabled: true
+  transport: streamable_http
+  url: http://127.0.0.1:18080/mcp
+  bearer_token_env_var: STRATA_MCP_TOKEN
+  http_headers: -
+  env_http_headers: -
+  http_headers_helper: -
+  default_tools_approval_mode: writes
+  remove: codex mcp remove strata
+=== 4.0 Real codex exec tool call for alice ===
+[alice] completed mcp_tool_calls: [('strata', 'probe_design_constraints'), ('strata', 'query_design_context')]
+[alice] probe status=OK kep_ids=['KEP-3329', 'KEP-3939']
+[alice] query status=OK doc=KEP-3329 section=Design Details > JobSpec API blob=03043b6dc8b2baa2d1a0464c769c73c013fbb82e lines=1354-1535
+[alice] agent summary snippet: **Visible KEP IDs from probe:** `KEP-3329`, `KEP-3939`  **KEP-3329 — Design Details > JobSpec API**  - `blob_sha`: `03043b6dc8b2baa2d1a0464c769c73c013fbb82e` - `line_start..line_end`: `1354..1535`  **Decision:** No. Containers completed with success (exit code 0) are excluded from the requirement ch
+=== 3.1 Codex CLI mcp list/get for bob ===
+Name    Url                         Bearer Token Env Var  Status   Auth        
+strata  http://127.0.0.1:18080/mcp  STRATA_MCP_TOKEN      enabled  Bearer token
+strata
+  enabled: true
+  transport: streamable_http
+  url: http://127.0.0.1:18080/mcp
+  bearer_token_env_var: STRATA_MCP_TOKEN
+  http_headers: -
+  env_http_headers: -
+  http_headers_helper: -
+  default_tools_approval_mode: writes
+  remove: codex mcp remove strata
+=== 4.1 Real codex exec tool call for bob ===
+[bob] completed mcp_tool_calls: [('strata', 'probe_design_constraints'), ('strata', 'query_design_context')]
+[bob] probe status=OK kep_ids=['KEP-3329']
+[bob] query status=OK doc=KEP-3329 section=Design Details > JobSpec API blob=03043b6dc8b2baa2d1a0464c769c73c013fbb82e lines=1354-1535
+[bob] agent summary snippet: - **Visible KEP IDs from probe:** `KEP-3329` - **Section:** KEP-3329 → Design Details > JobSpec API - **blob_sha:** `03043b6dc8b2baa2d1a0464c769c73c013fbb82e` - **line_start..line_end:** `1354..1535`
+=== G3 LIVE HOST CODEX CLI ALICE & BOB VERIFICATION PASSED ===

@@ -1,0 +1,23 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 11 items
+
+tests/test_e2e_revocation.py::test_t6_real_http_miss_hit_revoke_and_renew PASSED [  9%]
+tests/test_e2e_revocation.py::test_t6_tamper_recomputes_and_live_fence_rotation_invalidates_hit PASSED [ 18%]
+tests/test_e2e_revocation.py::test_t6_revocation_committed_before_http_publication_discards_cached_body PASSED [ 27%]
+tests/test_e2e_revocation.py::test_t6_real_http_holds_pg_share_locks_through_transport[last-send] PASSED [ 36%]
+tests/test_e2e_revocation.py::test_t6_real_http_holds_pg_share_locks_through_transport[disconnect] PASSED [ 45%]
+tests/test_e2e_revocation.py::test_t6_same_physical_generation_then_new_physical_pg_marker PASSED [ 54%]
+tests/test_e2e_revocation.py::test_t1_metadata_only_and_http_protocol_contract PASSED [ 63%]
+tests/test_e2e_revocation.py::test_t2_full_frozen_jobspec_parent_through_real_http PASSED [ 72%]
+tests/test_e2e_revocation.py::test_t3_real_one_hop_authorized_only PASSED [ 81%]
+tests/test_e2e_revocation.py::test_t4_explicit_history_is_required_and_preserves_table_and_note PASSED [ 90%]
+tests/test_e2e_revocation.py::test_t5_exact_token_budget_and_real_unrelated_request PASSED [100%]
+
+- generated xml file: /home/melon/projects/Strata/.orchestrator/phases/P1.3-mcp-cache-deploy/g3-e2e-junit-r2.xml -
+======================== 11 passed in 656.73s (0:10:56) ========================

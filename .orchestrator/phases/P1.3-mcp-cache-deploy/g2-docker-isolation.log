@@ -1,0 +1,60 @@
+ Network strata-g2-nettest_strata-backend Creating 
+ Network strata-g2-nettest_strata-backend Created 
+ Network strata-g2-nettest_strata-mcp-net Creating 
+ Network strata-g2-nettest_strata-mcp-net Created 
+ Network strata-g2-nettest_strata-host-edge Creating 
+ Network strata-g2-nettest_strata-host-edge Created 
+ Volume strata-g2-nettest_postgres-data Creating 
+ Volume strata-g2-nettest_postgres-data Created 
+ Container strata-g2-nettest-postgres-1 Creating 
+ Container strata-g2-nettest-strata-mcp-1 Creating 
+ Container strata-g2-nettest-redis-1 Creating 
+ Container strata-g2-nettest-postgres-1 Created 
+ Container strata-g2-nettest-strata-mcp-1 Created 
+ Container strata-g2-nettest-strata-ingress-1 Creating 
+ Container strata-g2-nettest-agent-sandbox-1 Creating 
+ Container strata-g2-nettest-redis-1 Created 
+ Container strata-g2-nettest-strata-ingress-1 Created 
+ Container strata-g2-nettest-agent-sandbox-1 Created 
+ Container strata-g2-nettest-redis-1 Starting 
+ Container strata-g2-nettest-postgres-1 Starting 
+ Container strata-g2-nettest-strata-mcp-1 Starting 
+ Container strata-g2-nettest-redis-1 Started 
+ Container strata-g2-nettest-postgres-1 Started 
+ Container strata-g2-nettest-strata-mcp-1 Started 
+ Container strata-g2-nettest-strata-mcp-1 Waiting 
+ Container strata-g2-nettest-strata-mcp-1 Waiting 
+ Container strata-g2-nettest-strata-mcp-1 Healthy 
+ Container strata-g2-nettest-agent-sandbox-1 Starting 
+ Container strata-g2-nettest-strata-mcp-1 Healthy 
+ Container strata-g2-nettest-strata-ingress-1 Starting 
+ Container strata-g2-nettest-agent-sandbox-1 Started 
+ Container strata-g2-nettest-strata-ingress-1 Started 
+ Container strata-g2-nettest-agent-sandbox-1 Waiting 
+ Container strata-g2-nettest-strata-ingress-1 Waiting 
+ Container strata-g2-nettest-strata-mcp-1 Waiting 
+ Container strata-g2-nettest-redis-1 Waiting 
+ Container strata-g2-nettest-postgres-1 Waiting 
+ Container strata-g2-nettest-agent-sandbox-1 Healthy 
+ Container strata-g2-nettest-strata-mcp-1 Healthy 
+ Container strata-g2-nettest-strata-ingress-1 Healthy 
+ Container strata-g2-nettest-postgres-1 Healthy 
+ Container strata-g2-nettest-redis-1 Healthy 
+=== 1. Network internal flags ===
+strata-g2-nettest_strata-backend internal=true
+strata-g2-nettest_strata-mcp-net internal=true
+strata-g2-nettest_strata-host-edge internal=false
+=== 2. Host loopback ingress port binding & /healthz ===
+127.0.0.1:18089
+{"status": "ok", "service": "strata-mcp"}
+=== 3. agent-sandbox: reachable strata-mcp, blocked backend PG/Redis & public internet ===
+agent-sandbox -> http://strata-mcp:8080/healthz OK (200)
+agent-sandbox Codex config web_search=disabled & MCP URL verified
+agent-sandbox -> postgres (172.23.0.3:5432) BLOCKED (OSError)
+agent-sandbox -> redis (172.23.0.2:6379) BLOCKED (OSError)
+agent-sandbox -> public-internet (1.1.1.1:443) BLOCKED (OSError)
+=== 4. strata-mcp: reachable backend PG/Redis, blocked public internet ===
+strata-mcp -> postgres (postgres:5432) OK
+strata-mcp -> redis (redis:6379) OK
+strata-mcp -> public-internet (1.1.1.1:443) BLOCKED (OSError)
+=== G2 REAL DOCKER 3-NETWORK ISOLATION PASSED ===

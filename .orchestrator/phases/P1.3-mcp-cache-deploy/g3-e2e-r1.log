@@ -1,0 +1,71 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 11 items
+
+tests/test_e2e_revocation.py::test_t6_real_http_miss_hit_revoke_and_renew PASSED [  9%]
+tests/test_e2e_revocation.py::test_t6_tamper_recomputes_and_live_fence_rotation_invalidates_hit PASSED [ 18%]
+tests/test_e2e_revocation.py::test_t6_revocation_committed_before_http_publication_discards_cached_body PASSED [ 27%]
+tests/test_e2e_revocation.py::test_t6_real_http_holds_pg_share_locks_through_transport[last-send] PASSED [ 36%]
+tests/test_e2e_revocation.py::test_t6_real_http_holds_pg_share_locks_through_transport[disconnect] PASSED [ 45%]
+tests/test_e2e_revocation.py::test_t6_same_physical_generation_then_new_physical_pg_marker FAILED [ 54%]
+tests/test_e2e_revocation.py::test_t1_metadata_only_and_http_protocol_contract PASSED [ 63%]
+tests/test_e2e_revocation.py::test_t2_full_frozen_jobspec_parent_through_real_http PASSED [ 72%]
+tests/test_e2e_revocation.py::test_t3_real_one_hop_authorized_only PASSED [ 81%]
+tests/test_e2e_revocation.py::test_t4_explicit_history_is_required_and_preserves_table_and_note PASSED [ 90%]
+tests/test_e2e_revocation.py::test_t5_exact_token_budget_and_real_unrelated_request PASSED [100%]
+
+=================================== FAILURES ===================================
+_________ test_t6_same_physical_generation_then_new_physical_pg_marker _________
+
+mutable_corpus = <test_ingest_integration.Environment object at 0x7eb3999323d0>
+frozen = (FrozenSnapshotManifest(schema_version=1, snapshot_id='m1-3dec25b3d2f6', source_repo='kubernetes/enhancements', doc_co...structure preemption with\napplication failures.')))), excluded_line_ranges=((27, 30), (31, 36), (37, 40), (48, 50)))))
+redis_cache = <redis.asyncio.client.Redis(<redis.asyncio.connection.ConnectionPool(<redis.asyncio.connection.Connection(socket_conne...d_timeout=10, endpoint_type=None),orig_host_address=127.0.0.1,orig_socket_timeout=3,orig_socket_connect_timeout=3)>)>)>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7eb399854790>
+
+    async def test_t6_same_physical_generation_then_new_physical_pg_marker(
+        mutable_corpus, frozen, redis_cache, monkeypatch
+    ):
+        env = mutable_corpus
+        service, recorded, _ = await cached_service(env, redis_cache, monkeypatch)
+    
+        async def marker():
+            (row,) = await env.sql(
+                "SELECT query_cache_invalidation_required FROM runtime_metadata"
+            )
+            return row["query_cache_invalidation_required"]
+    
+        _, docs = frozen
+        original = next(doc.entry for doc in docs if doc.entry.doc_id == "KEP-9901")
+        start = original.valid_from_ts
+        same = variation(
+            env, frozen, "prior-same-observation", start=start - 10, stop=start
+        )
+        changed = variation(
+            env,
+            frozen,
+            "prior-different-physical",
+            start=start - 30,
+            stop=start - 20,
+            status="implemented",
+        )
+        async with real_http(service) as client:
+            alice = header(now=await await_new_iat(env))
+            await probe(client, alice)
+            await probe(client, alice)
+            initial, grant = recorded[-1]
+            assert initial.cache_status == "HIT" and not await marker()
+            initial_generation = initial.stamp.corpus_generation
+            initial_fence = grant.expected_fence
+            first = (await env.admit(same)).documents[0]
+>           assert first.reused and await env.generation() == initial_generation + 1
+E           AssertionError: assert (False)
+E            +  where False = IngestDocReport(doc_id='KEP-9901', observation_id='bfcd9464c12f8188ce9f80d68b3a7fef6dc855fa5785d48ed46f7ef6ae01c877', physical_document_id='doc_e0b05304bbcdf7c3b8449ede33f68d41ce93fe06bcee64b9d915f72c5a5f73a5', physical_revision_id='rev_0c7aca52d470112eff1e91c49a35d799c541d5180de20c31eb4259a184073a2d', reused=False).reused
+
+tests/test_e2e_revocation.py:507: AssertionError
+- generated xml file: /home/melon/projects/Strata/.orchestrator/phases/P1.3-mcp-cache-deploy/g3-e2e-junit-r1.xml -
+=================== 1 failed, 10 passed in 644.08s (0:10:44) ===================

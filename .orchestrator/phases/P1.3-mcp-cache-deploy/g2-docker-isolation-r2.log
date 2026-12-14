@@ -1,0 +1,184 @@
+=== Archived G2 R2 Override YAML ===
+# Temporary G2 host network & mount validation override (no GPU container runtime required).
+# Keeps ALL production networks, volumes, depends_on, and non-root UID 10001 from deploy/docker-compose.yml.
+services:
+  strata-mcp:
+    image: python:3.12
+    build: !reset null
+    user: "10001:10001"
+    entrypoint: [python, -c]
+    command:
+      - |
+        import http.server, json
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"status": "ok", "service": "strata-mcp"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args): pass
+        http.server.HTTPServer(("0.0.0.0", 8080), H).serve_forever()
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8080/healthz\", timeout=2).close()"]
+      interval: 2s
+      timeout: 2s
+      start_period: 2s
+      retries: 15
+  strata-ingest:
+    image: python:3.12
+    build: !reset null
+    user: "10001:10001"
+    entrypoint: [python]
+  strata-ingress:
+    image: python:3.12
+    entrypoint: [python, -c]
+    command:
+      - |
+        import asyncio
+        async def pipe(r, w):
+            try:
+                while chunk := await r.read(65536):
+                    w.write(chunk); await w.drain()
+            finally:
+                w.close()
+        async def handle(cr, cw):
+            ur, uw = await asyncio.open_connection("strata-mcp", 8080)
+            await asyncio.gather(pipe(cr, uw), pipe(ur, cw), return_exceptions=True)
+        async def main():
+            srv = await asyncio.start_server(handle, "0.0.0.0", 8080)
+            async with srv: await srv.serve_forever()
+        asyncio.run(main())
+
+=== 0. Compose static config check (base & GPU overlay) ===
+Compose config OK (base + GPU overlay)
+=== 1. Start full backend (postgres, redis, etcd, minio, milvus) + strata-mcp + strata-ingress + agent-sandbox ===
+ Network strata-g2-r2_strata-host-edge Creating 
+ Network strata-g2-r2_strata-host-edge Created 
+ Network strata-g2-r2_strata-backend Creating 
+ Network strata-g2-r2_strata-backend Created 
+ Network strata-g2-r2_strata-mcp-net Creating 
+ Network strata-g2-r2_strata-mcp-net Created 
+ Volume strata-g2-r2_postgres-data Creating 
+ Volume strata-g2-r2_postgres-data Created 
+ Volume strata-g2-r2_milvus-data Creating 
+ Volume strata-g2-r2_milvus-data Created 
+ Volume strata-g2-r2_minio-data Creating 
+ Volume strata-g2-r2_minio-data Created 
+ Volume strata-g2-r2_etcd-data Creating 
+ Volume strata-g2-r2_etcd-data Created 
+ Container strata-g2-r2-etcd-1 Creating 
+ Container strata-g2-r2-postgres-1 Creating 
+ Container strata-g2-r2-minio-1 Creating 
+ Container strata-g2-r2-redis-1 Creating 
+ Container strata-g2-r2-etcd-1 Created 
+ Container strata-g2-r2-postgres-1 Created 
+ Container strata-g2-r2-redis-1 Created 
+ Container strata-g2-r2-minio-1 Created 
+ Container strata-g2-r2-milvus-1 Creating 
+ Container strata-g2-r2-milvus-1 Created 
+ Container strata-g2-r2-strata-mcp-1 Creating 
+ Container strata-g2-r2-strata-mcp-1 Created 
+ Container strata-g2-r2-strata-ingress-1 Creating 
+ Container strata-g2-r2-agent-sandbox-1 Creating 
+ Container strata-g2-r2-agent-sandbox-1 Created 
+ Container strata-g2-r2-strata-ingress-1 Created 
+ Container strata-g2-r2-postgres-1 Starting 
+ Container strata-g2-r2-redis-1 Starting 
+ Container strata-g2-r2-etcd-1 Starting 
+ Container strata-g2-r2-minio-1 Starting 
+ Container strata-g2-r2-postgres-1 Started 
+ Container strata-g2-r2-minio-1 Started 
+ Container strata-g2-r2-etcd-1 Started 
+ Container strata-g2-r2-etcd-1 Waiting 
+ Container strata-g2-r2-minio-1 Waiting 
+ Container strata-g2-r2-redis-1 Started 
+ Container strata-g2-r2-etcd-1 Healthy 
+ Container strata-g2-r2-minio-1 Healthy 
+ Container strata-g2-r2-milvus-1 Starting 
+ Container strata-g2-r2-milvus-1 Started 
+ Container strata-g2-r2-milvus-1 Waiting 
+ Container strata-g2-r2-redis-1 Waiting 
+ Container strata-g2-r2-postgres-1 Waiting 
+ Container strata-g2-r2-redis-1 Healthy 
+ Container strata-g2-r2-postgres-1 Healthy 
+ Container strata-g2-r2-milvus-1 Healthy 
+ Container strata-g2-r2-strata-mcp-1 Starting 
+ Container strata-g2-r2-strata-mcp-1 Started 
+ Container strata-g2-r2-strata-mcp-1 Waiting 
+ Container strata-g2-r2-strata-mcp-1 Waiting 
+ Container strata-g2-r2-strata-mcp-1 Healthy 
+ Container strata-g2-r2-agent-sandbox-1 Starting 
+ Container strata-g2-r2-strata-mcp-1 Healthy 
+ Container strata-g2-r2-strata-ingress-1 Starting 
+ Container strata-g2-r2-agent-sandbox-1 Started 
+ Container strata-g2-r2-strata-ingress-1 Started 
+ Container strata-g2-r2-strata-mcp-1 Waiting 
+ Container strata-g2-r2-strata-ingress-1 Waiting 
+ Container strata-g2-r2-milvus-1 Waiting 
+ Container strata-g2-r2-minio-1 Waiting 
+ Container strata-g2-r2-etcd-1 Waiting 
+ Container strata-g2-r2-agent-sandbox-1 Waiting 
+ Container strata-g2-r2-postgres-1 Waiting 
+ Container strata-g2-r2-redis-1 Waiting 
+ Container strata-g2-r2-milvus-1 Healthy 
+ Container strata-g2-r2-strata-ingress-1 Healthy 
+ Container strata-g2-r2-agent-sandbox-1 Healthy 
+ Container strata-g2-r2-postgres-1 Healthy 
+ Container strata-g2-r2-redis-1 Healthy 
+ Container strata-g2-r2-strata-mcp-1 Healthy 
+ Container strata-g2-r2-minio-1 Healthy 
+ Container strata-g2-r2-etcd-1 Healthy 
+=== 2. Network internal flags ===
+strata-g2-r2_strata-backend internal=true
+strata-g2-r2_strata-mcp-net internal=true
+strata-g2-r2_strata-host-edge internal=false
+=== 3. Host loopback ingress port binding & /healthz ===
+127.0.0.1:18089
+{"status": "ok", "service": "strata-mcp"}
+=== 4. H-01 Non-root (UID 10001) exact mount view readability check inside strata-mcp ===
+strata-mcp READ OK [Qwen3] config.json -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/cef2749ee93607b8f9a58ec72f4f6bfaf874e71d (727 bytes)
+strata-mcp READ OK [Qwen3] model.safetensors -> /models/hub/blobs/f2/f26bc1cc8f0165387549ed9f0c32730b050c188d06acd72375c2bb7c2ab1381d (1191586416 bytes)
+strata-mcp READ OK [Qwen3] tokenizer.json -> /models/hub/blobs/7f/7f7828f2f177a8fecc364286be9c2c09ea5c1890f3c6f6b4c0ef6aa5f57d44c5 (11423705 bytes)
+strata-mcp READ OK [Qwen3] tokenizer_config.json -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/7345216a0785dc7086e8c245b2a9d3896ce2b756 (9706 bytes)
+strata-mcp READ OK [Qwen3] vocab.json -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/4783fe10ac3adce15ac8f358ef5462739852c569 (2776833 bytes)
+strata-mcp READ OK [Qwen3] merges.txt -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/31349551d90c7606f325fe0f11bbb8bd5fa0d7c7 (1671853 bytes)
+strata-mcp READ OK [BGE] config.json -> /models/hub/models--BAAI--bge-reranker-v2-m3/blobs/9f62673cb00ec41dcec8947b9ed16f6f2eb23ba2 (795 bytes)
+strata-mcp READ OK [BGE] model.safetensors -> /models/hub/blobs/9e/9ed473ea2f42f1bab57bc585c3a90e9eb52ad04c8c15607e59006635dd305847 (2271071852 bytes)
+strata-mcp READ OK [BGE] sentencepiece.bpe.model -> /models/hub/blobs/8b/8b03b9e079abc849bdd27d0942fa6a77f9e7836db188512be97e4b3d52f415a8 (5069051 bytes)
+strata-mcp READ OK [BGE] special_tokens_map.json -> /models/hub/models--BAAI--bge-reranker-v2-m3/blobs/b1879d702821e753ffe4245048eee415d54a9385 (964 bytes)
+strata-mcp READ OK [BGE] tokenizer.json -> /models/hub/blobs/a6/a6f245d5141ef77b3b89d7b7b9abc5ffcc095aad2908a46268b077c87d7319b6 (17098273 bytes)
+strata-mcp READ OK [BGE] tokenizer_config.json -> /models/hub/models--BAAI--bge-reranker-v2-m3/blobs/328a00a9a560aadcf2a3064f917517359eb3cc26 (1173 bytes)
+=== 5. H-01 Non-root (UID 10001) exact mount view readability check inside strata-ingest ===
+ Volume strata-g2-r2_materialized Creating 
+ Volume strata-g2-r2_materialized Created 
+ Container strata-g2-r2-redis-1 Running 
+ Container strata-g2-r2-postgres-1 Running 
+ Container strata-g2-r2-agent-sandbox-1 Running 
+ Container strata-g2-r2-strata-ingress-1 Running 
+ Container strata-g2-r2-strata-mcp-1 Running 
+ Container strata-g2-r2-milvus-1 Running 
+ Container strata-g2-r2-minio-1 Running 
+ Container strata-g2-r2-etcd-1 Running 
+ Container strata-g2-r2-strata-ingest-run-2184b54f4132 Creating 
+ Container strata-g2-r2-strata-ingest-run-2184b54f4132 Created 
+strata-ingest READ OK [Qwen3] config.json -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/cef2749ee93607b8f9a58ec72f4f6bfaf874e71d (727 bytes)
+strata-ingest READ OK [Qwen3] model.safetensors -> /models/hub/blobs/f2/f26bc1cc8f0165387549ed9f0c32730b050c188d06acd72375c2bb7c2ab1381d (1191586416 bytes)
+strata-ingest READ OK [Qwen3] tokenizer.json -> /models/hub/blobs/7f/7f7828f2f177a8fecc364286be9c2c09ea5c1890f3c6f6b4c0ef6aa5f57d44c5 (11423705 bytes)
+strata-ingest READ OK [Qwen3] tokenizer_config.json -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/7345216a0785dc7086e8c245b2a9d3896ce2b756 (9706 bytes)
+strata-ingest READ OK [Qwen3] vocab.json -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/4783fe10ac3adce15ac8f358ef5462739852c569 (2776833 bytes)
+strata-ingest READ OK [Qwen3] merges.txt -> /models/hub/models--Qwen--Qwen3-Embedding-0.6B/blobs/31349551d90c7606f325fe0f11bbb8bd5fa0d7c7 (1671853 bytes)
+=== 6. M-03 agent-sandbox isolation (strata-mcp OK; PG, Redis, Milvus 19530 & public internet BLOCKED) ===
+agent-sandbox -> http://strata-mcp:8080/healthz OK (200)
+agent-sandbox Codex config web_search=disabled & MCP URL verified
+agent-sandbox -> postgres (172.24.0.2:5432) BLOCKED (OSError)
+agent-sandbox -> redis (172.24.0.5:6379) BLOCKED (OSError)
+agent-sandbox -> milvus (172.24.0.6:19530) BLOCKED (OSError)
+agent-sandbox -> public-internet (1.1.1.1:443) BLOCKED (OSError)
+=== 7. M-03 strata-mcp backend reachability (PG, Redis, Milvus 19530 OK; public internet BLOCKED) ===
+strata-mcp -> postgres (postgres:5432) OK
+strata-mcp -> redis (redis:6379) OK
+strata-mcp -> milvus (milvus:19530) OK
+strata-mcp -> public-internet (1.1.1.1:443) BLOCKED (OSError)
+=== G2 R2 FULL MILVUS ISOLATION + H-01 MODEL READABILITY PASSED ===
