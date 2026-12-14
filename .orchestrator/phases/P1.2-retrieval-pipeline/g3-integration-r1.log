@@ -1,0 +1,25 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.16, pytest-9.0.3, pluggy-1.6.0 -- /home/melon/projects/Strata/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/melon/projects/Strata
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.14.2, asyncio-1.4.0, langsmith-0.14.8
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 14 items
+
+tests/test_retrieval_integration.py::test_t1_probes_authorized_current_metadata_without_model_or_milvus PASSED [  7%]
+tests/test_retrieval_integration.py::test_t2_exit_code_zero_complete_jobspec_provenance PASSED [ 14%]
+tests/test_retrieval_integration.py::test_t3_default_ranking_proves_authorized_one_hop_and_no_bob_leak PASSED [ 21%]
+tests/test_retrieval_integration.py::test_t3_controlled_evaluation_with_and_without_one_hop PASSED [ 28%]
+tests/test_retrieval_integration.py::test_t4_provisional_matrix_requires_explicit_history PASSED [ 35%]
+tests/test_retrieval_integration.py::test_t5_jobspec_exact_qwen_budget_and_real_unrelated_query PASSED [ 42%]
+tests/test_retrieval_integration.py::test_include_alternatives_filters_pg_and_milvus_candidates PASSED [ 50%]
+tests/test_retrieval_integration.py::test_t3_supersession_terminal_cycle_and_hidden_intermediate PASSED [ 57%]
+tests/test_retrieval_integration.py::test_publication_revoke_first_and_token_watermark_requires_renewal PASSED [ 64%]
+tests/test_retrieval_integration.py::test_publication_holds_share_lock_until_transport_exits PASSED [ 71%]
+tests/test_retrieval_integration.py::test_publication_checks_expiry_after_waiting_for_corpus_lock PASSED [ 78%]
+tests/test_retrieval_integration.py::test_verifier_revoke_first_dispatches_no_parent_text PASSED [ 85%]
+tests/test_retrieval_integration.py::test_verifier_holds_share_lock_until_result_or_cancellation[wait_for_result] PASSED [ 92%]
+tests/test_retrieval_integration.py::test_verifier_holds_share_lock_until_result_or_cancellation[cancel_while_waiting] PASSED [100%]
+
+======================== 14 passed in 636.31s (0:10:36) ========================
