@@ -1,0 +1,256 @@
+{
+  "format": 1,
+  "models": {
+    "flash": [
+      "deepseek-flash",
+      "high"
+    ],
+    "sol": [
+      "gpt-6.2-sol",
+      "medium"
+    ]
+  },
+  "probe_3": {
+    "native": [
+      {
+        "compact": 15,
+        "compact_ledger_row": 54,
+        "compact_metered_input": 121406,
+        "first_ledger_row": 40,
+        "resume_ledger_row": 55,
+        "resumed": 16,
+        "resumed_metered_input": 8850
+      }
+    ],
+    "oracle": [
+      {
+        "compact": 15,
+        "compact_ledger_row": 70,
+        "compact_metered_input": 121623,
+        "first_ledger_row": 56,
+        "resume_ledger_row": 71,
+        "resumed": 16,
+        "resumed_metered_input": 8890
+      }
+    ]
+  },
+  "probe_outcomes": {
+    "probe_1": "http_400_after_compaction",
+    "probe_2": "local_history_check",
+    "probe_3": "verified_resume_both_arms"
+  },
+  "provenance": {
+    "simulation_evidence": "private_rehearsal_outside_investigation_index_aggregates_only",
+    "simulation_records": [
+      "simulation_admission",
+      "simulation_ledger",
+      "simulation_score"
+    ],
+    "worker_reports": [
+      "worker-bank-r2",
+      "worker-runner-r1",
+      "worker-selection-diagnosis"
+    ],
+    "worker_reports_revision": "cd5dcb860986c7a2d08a47b94ba40b66f379263b"
+  },
+  "selection": {
+    "blind": [
+      {
+        "retained": 4,
+        "reviewed": 6
+      },
+      {
+        "retained": 2,
+        "reviewed": 2
+      }
+    ],
+    "issued": false,
+    "layers": {
+      "A": [
+        2,
+        0
+      ],
+      "B1": [
+        1,
+        0
+      ],
+      "B2": [
+        1,
+        0
+      ],
+      "C": [
+        2,
+        null
+      ]
+    },
+    "real_requests": 0,
+    "supplement_window": {
+      "deep_review": 14,
+      "non_single_parent": 55,
+      "other_scope": 22,
+      "parent_unavailable": 21,
+      "ranked": 406,
+      "records": 4388,
+      "shape": 788,
+      "size": 3096
+    },
+    "technical_go_runs": [
+      10,
+      10,
+      10,
+      12
+    ]
+  },
+  "sha256": {
+    "bank": "7f514e44566f491cc1989a20bef8e9e78142beab61a9590ad2913ce9acc7a05e",
+    "calibration": "322dac99f830458c1c9ac22cdb47a051fd9999570f29d35d5312ee4e017dcd4a",
+    "closed": "2a5582cd6a35badf7281d07aa5ba7505ee857d30b8f4d3acbfafcab101a7cf43",
+    "closed_protocol": "9a828b7fed7e43153913d4dc89495ce9a6d38b75baa89089d2cd9b297fa8d0e3",
+    "closure_review": "0f98ada26ed1a01e4f04620b39807f3019ac358d8fa57219781956aeaddb7439",
+    "diagnosis": "c17dd8af3f4aae5dff3c864361cb28ad58f890b3ba5193b4ba5a93e06b6fdb3d",
+    "flash": "ce9857efdb31b618e8835221e14dc6bca87edc2a42c7f41ce185fae85cdf7f91",
+    "flash_protocol": "1eaa772a172b81ed7edd61699f95275c5cf26812b8e79c75602080fb76459f65",
+    "interrupted_review": "d2504d2004d89858c904495751d47eb9b0b5d232aee9167e637734c91d4e2fcf",
+    "investigation": "722acd0826cc0f2de77145cdf276a927000454c1137e4ca1217497f7adc7bd1d",
+    "investigation_index": "9c85bc939cb353bba64b323ae549bfd26b7346622b21a4bb5d6ca5d1100c9fbe",
+    "isolation_1": "05cc30f2708d28904d7a1fb9d1d9f48fb0dfb4f690495bb21ca3d03f9acea908",
+    "isolation_2": "e4c889589d6dfc7aad72cb08a44238a3ea3c53c0e158bc70b61ebc3260a1cb37",
+    "judge": "b0a0cbe8bc27e1ee8ca38d407153b4cb1d1cb15c3e97b38e2d4233e7ef1e7b78",
+    "ledger_1": "caee86149025a952d7ee8acbc980f3051e0e6d536f672b37460f2250c41c53c2",
+    "ledger_2": "f475284ba9c41cdac30f2b83fddf2651059528679b2f38f2137f5826e19d5e4d",
+    "probe_1_report": "8ba4eaa41b93926f5886e0ad0e85caba78ab791937c5a7d8bba3d2a9d6ebcdd1",
+    "probe_2_report": "2df6c446d6b13cd1e59b3ff9bb271cde54b0e78c2667a781977110fa41b98136",
+    "probe_3": "8c2240fc54da8d4cafdce471a6b0751a81d736ceb5b9acc458dae286a6a21ccc",
+    "probe_3_report": "ba80db704ba7eb4c97d7fd3b5e4b9161fe9590b37b1fe3d032d886ea73554c90",
+    "simulation_admission": "1c8b1d52d705f78f060b742a0ac660a1226ec90780f509a4e63761b08f56d635",
+    "simulation_ledger": "853dd9f77cdc52cec47edba43d71bc4cde88deb5c747575f75e00d058f6bf616",
+    "simulation_score": "7588a0f09b7d59b607c4b50b54fa0847e7e9afc807c5f01334d8cbb6bd579ecb",
+    "sol": "f85662f909870c475f775bb88c3f667105ac97a680913a18b6bd213d02ed2365",
+    "sol_protocol": "6937dd77a4300a1cb2fde146fa191de75acf7e60b0e0701737f86c07e704669e",
+    "supplement": "804f81b75c5240f6a810a5270ba9a9632320b761ff029f18121c078beda7e6a2",
+    "supplement_protocol": "9360125462e63392ac9eb3dcda7b66ffa8c9228090373ada638469910128a007",
+    "worker-bank-r2": "5ff3e9e68ede913c874aed54beba845007b43401e9b5af832703ed07db2b6d07",
+    "worker-runner-r1": "f20c0de712044a8d46924a3423579923c8fe80cdcf4a81eb1f610e3e09c73e74",
+    "worker-selection-diagnosis": "87febfdfa6c87d1ee16abb348ea7e66699822b41740df60b55ec4fbab97a6de5"
+  },
+  "simulation": {
+    "adjudications": 6,
+    "isolation": [
+      [
+        [
+          "control",
+          3,
+          1,
+          true,
+          false
+        ],
+        [
+          "control",
+          3,
+          1,
+          true,
+          false
+        ],
+        [
+          "control",
+          3,
+          1,
+          true,
+          true
+        ],
+        [
+          "control",
+          3,
+          1,
+          true,
+          true
+        ],
+        [
+          "bare",
+          0,
+          0,
+          false,
+          null
+        ],
+        [
+          "changed",
+          0,
+          0,
+          false,
+          null
+        ],
+        [
+          "postcompact",
+          2,
+          1,
+          true,
+          null
+        ]
+      ],
+      [
+        [
+          "control",
+          3,
+          1,
+          true,
+          false
+        ],
+        [
+          "control",
+          3,
+          1,
+          true,
+          false
+        ],
+        [
+          "control",
+          3,
+          1,
+          true,
+          true
+        ],
+        [
+          "control",
+          3,
+          1,
+          true,
+          true
+        ],
+        [
+          "bare",
+          0,
+          0,
+          false,
+          null
+        ],
+        [
+          "changed",
+          0,
+          0,
+          false,
+          null
+        ],
+        [
+          "postcompact",
+          2,
+          1,
+          true,
+          null
+        ]
+      ]
+    ],
+    "ledger": [
+      [
+        "formal",
+        48,
+        16
+      ],
+      [
+        "preflight",
+        12,
+        4
+      ]
+    ],
+    "mode": "offline_fixture"
+  }
+}

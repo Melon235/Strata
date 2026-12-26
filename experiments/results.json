@@ -1,0 +1,891 @@
+{
+  "accounts": {
+    "1": {
+      "peak_including_pending_nano": 12669776960,
+      "segments": {
+        "flash": {
+          "cached": 26644992,
+          "compactions": 0,
+          "estimated_nano": 5939267680,
+          "input": 27657702,
+          "measured": 411,
+          "output": 356006,
+          "requests": 411,
+          "upper_nano": 5939267680
+        },
+        "formal": {
+          "cached": 26644992,
+          "compactions": 0,
+          "estimated_nano": 5939267680,
+          "input": 27657702,
+          "measured": 411,
+          "output": 356006,
+          "requests": 411,
+          "upper_nano": 5939267680
+        },
+        "preflight": {
+          "cached": 154496,
+          "compactions": 0,
+          "estimated_nano": 55697840,
+          "held_nano": 4456448000,
+          "input": 158727,
+          "measured": 18,
+          "output": 5132,
+          "requests": 20,
+          "unknown": 2,
+          "upper_nano": 4512145840
+        },
+        "probe_old": {
+          "cached": 154496,
+          "compactions": 0,
+          "estimated_nano": 55697840,
+          "held_nano": 4456448000,
+          "input": 158727,
+          "measured": 18,
+          "output": 5132,
+          "requests": 20,
+          "unknown": 2,
+          "upper_nano": 4512145840
+        },
+        "total": {
+          "cached": 26799488,
+          "compactions": 0,
+          "estimated_nano": 5994965520,
+          "held_nano": 4456448000,
+          "input": 27816429,
+          "measured": 429,
+          "output": 361138,
+          "requests": 431,
+          "unknown": 2,
+          "upper_nano": 10451413520
+        }
+      }
+    },
+    "2": {
+      "peak_including_pending_nano": 9347931280,
+      "segments": {
+        "closed": {
+          "cached": 676992,
+          "compactions": 0,
+          "estimated_nano": 195123680,
+          "input": 724486,
+          "measured": 15,
+          "output": 9132,
+          "requests": 15,
+          "upper_nano": 195123680
+        },
+        "formal": {
+          "cached": 12852480,
+          "compactions": 0,
+          "estimated_nano": 3349981200,
+          "input": 13439097,
+          "measured": 328,
+          "output": 207831,
+          "requests": 328,
+          "upper_nano": 3349981200
+        },
+        "preflight": {
+          "cached": 2505984,
+          "compactions": 3,
+          "estimated_nano": 1547599360,
+          "held_nano": 2228224000,
+          "input": 3178524,
+          "measured": 70,
+          "output": 12785,
+          "requests": 71,
+          "unknown": 1,
+          "upper_nano": 3775823360
+        },
+        "probe_1": {
+          "cached": 860416,
+          "compactions": 1,
+          "estimated_nano": 524330640,
+          "held_nano": 2228224000,
+          "input": 1084845,
+          "measured": 26,
+          "output": 5132,
+          "requests": 27,
+          "unknown": 1,
+          "upper_nano": 2752554640
+        },
+        "probe_2": {
+          "cached": 7808,
+          "compactions": 0,
+          "estimated_nano": 2922320,
+          "input": 8049,
+          "measured": 1,
+          "output": 266,
+          "requests": 1,
+          "upper_nano": 2922320
+        },
+        "probe_3": {
+          "cached": 1637760,
+          "compactions": 2,
+          "estimated_nano": 1020346400,
+          "input": 2085630,
+          "measured": 43,
+          "output": 7387,
+          "requests": 43,
+          "upper_nano": 1020346400
+        },
+        "supplement": {
+          "cached": 12175488,
+          "compactions": 0,
+          "estimated_nano": 3154857520,
+          "input": 12714611,
+          "measured": 313,
+          "output": 198699,
+          "requests": 313,
+          "upper_nano": 3154857520
+        },
+        "total": {
+          "cached": 15358464,
+          "compactions": 3,
+          "estimated_nano": 4897580560,
+          "held_nano": 2228224000,
+          "input": 16617621,
+          "measured": 398,
+          "output": 220616,
+          "requests": 399,
+          "unknown": 1,
+          "upper_nano": 7125804560
+        }
+      }
+    }
+  },
+  "calibration": {
+    "controls": {
+      "baseline": 4,
+      "reference": 8,
+      "upstream": 1,
+      "wrong": 4
+    },
+    "events": {
+      "hidden_pass": 77,
+      "leaf_fail": 13,
+      "parent_fail": 9,
+      "public_pass": 6928
+    }
+  },
+  "experiments": {
+    "closed": {
+      "arms": {
+        "native": {
+          "completed": 0,
+          "events": {
+            "hidden_pass": 0,
+            "leaf_fail": 0,
+            "parent_fail": 0,
+            "public_pass": 0
+          },
+          "passed": 0,
+          "requests": 15,
+          "results": {
+            "missing": 7,
+            "tool_or_environment_error": 1
+          },
+          "scheduled": 8,
+          "valid_nonempty": 0
+        },
+        "oracle": {
+          "completed": 0,
+          "events": {
+            "hidden_pass": 0,
+            "leaf_fail": 0,
+            "parent_fail": 0,
+            "public_pass": 0
+          },
+          "passed": 0,
+          "requests": 0,
+          "results": {
+            "missing": 8
+          },
+          "scheduled": 8,
+          "valid_nonempty": 0
+        }
+      },
+      "both_arms_scheduled": 8,
+      "causes": {
+        "local_order": 1,
+        "not_started": 15
+      },
+      "comparable_pairs": 0,
+      "full_design_gate": false,
+      "layers": {
+        "B": {
+          "native": {
+            "completed": 0,
+            "events": {
+              "hidden_pass": 0,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 0
+            },
+            "passed": 0,
+            "requests": 15,
+            "results": {
+              "missing": 3,
+              "tool_or_environment_error": 1
+            },
+            "scheduled": 4,
+            "valid_nonempty": 0
+          },
+          "oracle": {
+            "completed": 0,
+            "events": {
+              "hidden_pass": 0,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 0
+            },
+            "passed": 0,
+            "requests": 0,
+            "results": {
+              "missing": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 0
+          }
+        },
+        "C": {
+          "native": {
+            "completed": 0,
+            "events": {
+              "hidden_pass": 0,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 0
+            },
+            "passed": 0,
+            "requests": 0,
+            "results": {
+              "missing": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 0
+          },
+          "oracle": {
+            "completed": 0,
+            "events": {
+              "hidden_pass": 0,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 0
+            },
+            "passed": 0,
+            "requests": 0,
+            "results": {
+              "missing": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 0
+          }
+        }
+      },
+      "pairs": {
+        "incomparable": 8
+      },
+      "secondary": {},
+      "two_repeat_pattern": {}
+    },
+    "diagnosis": {
+      "arms": {
+        "native": {
+          "completed": 7,
+          "events": {
+            "hidden_pass": 32,
+            "leaf_fail": 2,
+            "parent_fail": 2,
+            "public_pass": 446
+          },
+          "passed": 5,
+          "requests": 0,
+          "results": {
+            "contract_failure": 2,
+            "passed": 5
+          },
+          "scheduled": 7,
+          "valid_nonempty": 7
+        },
+        "oracle": {
+          "completed": 8,
+          "events": {
+            "hidden_pass": 38,
+            "leaf_fail": 0,
+            "parent_fail": 0,
+            "public_pass": 562
+          },
+          "passed": 8,
+          "requests": 0,
+          "results": {
+            "passed": 8
+          },
+          "scheduled": 8,
+          "valid_nonempty": 8
+        }
+      },
+      "both_arms_scheduled": 7,
+      "causes": {},
+      "comparable_pairs": 7,
+      "full_design_gate": null,
+      "layers": {
+        "B": {
+          "native": {
+            "completed": 3,
+            "events": {
+              "hidden_pass": 14,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 410
+            },
+            "passed": 3,
+            "requests": 0,
+            "results": {
+              "passed": 3
+            },
+            "scheduled": 3,
+            "valid_nonempty": 3
+          },
+          "oracle": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 16,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 526
+            },
+            "passed": 4,
+            "requests": 0,
+            "results": {
+              "passed": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 4
+          }
+        },
+        "C": {
+          "native": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 18,
+              "leaf_fail": 2,
+              "parent_fail": 2,
+              "public_pass": 36
+            },
+            "passed": 2,
+            "requests": 0,
+            "results": {
+              "contract_failure": 2,
+              "passed": 2
+            },
+            "scheduled": 4,
+            "valid_nonempty": 4
+          },
+          "oracle": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 22,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 36
+            },
+            "passed": 4,
+            "requests": 0,
+            "results": {
+              "passed": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 4
+          }
+        }
+      },
+      "pairs": {
+        "both_pass": 5,
+        "oracle_only": 2,
+        "unpaired": 1
+      },
+      "secondary": {
+        "control": 3,
+        "source_only": 12
+      },
+      "two_repeat_pattern": {
+        "C": 1
+      }
+    },
+    "flash": {
+      "arms": {
+        "native": {
+          "completed": 4,
+          "events": {
+            "hidden_pass": 18,
+            "leaf_fail": 1,
+            "parent_fail": 1,
+            "public_pass": 1620
+          },
+          "passed": 3,
+          "requests": 190,
+          "results": {
+            "contract_failure": 1,
+            "passed": 3,
+            "tool_or_environment_error": 4
+          },
+          "scheduled": 8,
+          "valid_nonempty": 4
+        },
+        "oracle": {
+          "completed": 6,
+          "events": {
+            "hidden_pass": 36,
+            "leaf_fail": 1,
+            "parent_fail": 1,
+            "public_pass": 2544
+          },
+          "passed": 5,
+          "requests": 221,
+          "results": {
+            "contract_failure": 1,
+            "passed": 5,
+            "tool_or_environment_error": 2
+          },
+          "scheduled": 8,
+          "valid_nonempty": 6
+        }
+      },
+      "both_arms_scheduled": 8,
+      "causes": {
+        "exit_signal": 1,
+        "local_contract": 5
+      },
+      "comparable_pairs": 2,
+      "full_design_gate": false,
+      "layers": {
+        "A": {
+          "native": {
+            "completed": 1,
+            "events": {
+              "hidden_pass": 3,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 220
+            },
+            "passed": 1,
+            "requests": 70,
+            "results": {
+              "passed": 1,
+              "tool_or_environment_error": 1
+            },
+            "scheduled": 2,
+            "valid_nonempty": 1
+          },
+          "oracle": {
+            "completed": 1,
+            "events": {
+              "hidden_pass": 3,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 220
+            },
+            "passed": 1,
+            "requests": 86,
+            "results": {
+              "passed": 1,
+              "tool_or_environment_error": 1
+            },
+            "scheduled": 2,
+            "valid_nonempty": 1
+          }
+        },
+        "B": {
+          "native": {
+            "completed": 2,
+            "events": {
+              "hidden_pass": 10,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 932
+            },
+            "passed": 2,
+            "requests": 74,
+            "results": {
+              "passed": 2,
+              "tool_or_environment_error": 2
+            },
+            "scheduled": 4,
+            "valid_nonempty": 2
+          },
+          "oracle": {
+            "completed": 3,
+            "events": {
+              "hidden_pass": 21,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 1388
+            },
+            "passed": 3,
+            "requests": 96,
+            "results": {
+              "passed": 3,
+              "tool_or_environment_error": 1
+            },
+            "scheduled": 4,
+            "valid_nonempty": 3
+          }
+        },
+        "C": {
+          "native": {
+            "completed": 1,
+            "events": {
+              "hidden_pass": 5,
+              "leaf_fail": 1,
+              "parent_fail": 1,
+              "public_pass": 468
+            },
+            "passed": 0,
+            "requests": 46,
+            "results": {
+              "contract_failure": 1,
+              "tool_or_environment_error": 1
+            },
+            "scheduled": 2,
+            "valid_nonempty": 1
+          },
+          "oracle": {
+            "completed": 2,
+            "events": {
+              "hidden_pass": 12,
+              "leaf_fail": 1,
+              "parent_fail": 1,
+              "public_pass": 936
+            },
+            "passed": 1,
+            "requests": 39,
+            "results": {
+              "contract_failure": 1,
+              "passed": 1
+            },
+            "scheduled": 2,
+            "valid_nonempty": 2
+          }
+        }
+      },
+      "pairs": {
+        "both_pass": 1,
+        "incomparable": 6,
+        "neither_pass": 1
+      },
+      "secondary": {
+        "nonempty_pass": 3,
+        "unchanged_fail": 3
+      },
+      "two_repeat_pattern": {}
+    },
+    "sol": {
+      "arms": {
+        "native": {
+          "completed": 8,
+          "events": {
+            "hidden_pass": 42,
+            "leaf_fail": 2,
+            "parent_fail": 2,
+            "public_pass": 3230
+          },
+          "passed": 6,
+          "requests": 150,
+          "results": {
+            "empty_submission": 2,
+            "passed": 6
+          },
+          "scheduled": 8,
+          "tokens": {
+            "cached": 1577216,
+            "input": 3789960,
+            "output": 23702
+          },
+          "valid_nonempty": 6
+        },
+        "oracle": {
+          "completed": 8,
+          "events": {
+            "hidden_pass": 46,
+            "leaf_fail": 0,
+            "parent_fail": 0,
+            "public_pass": 3230
+          },
+          "passed": 8,
+          "requests": 159,
+          "results": {
+            "passed": 8
+          },
+          "scheduled": 8,
+          "tokens": {
+            "cached": 1272064,
+            "input": 3591379,
+            "output": 28106
+          },
+          "valid_nonempty": 8
+        }
+      },
+      "both_arms_scheduled": 8,
+      "causes": {
+        "clarification": 2
+      },
+      "comparable_pairs": 6,
+      "full_design_gate": false,
+      "layers": {
+        "A": {
+          "native": {
+            "completed": 2,
+            "events": {
+              "hidden_pass": 6,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 440
+            },
+            "passed": 2,
+            "requests": 49,
+            "results": {
+              "passed": 2
+            },
+            "scheduled": 2,
+            "valid_nonempty": 2
+          },
+          "oracle": {
+            "completed": 2,
+            "events": {
+              "hidden_pass": 6,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 440
+            },
+            "passed": 2,
+            "requests": 36,
+            "results": {
+              "passed": 2
+            },
+            "scheduled": 2,
+            "valid_nonempty": 2
+          }
+        },
+        "B": {
+          "native": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 26,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 1854
+            },
+            "passed": 4,
+            "requests": 91,
+            "results": {
+              "passed": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 4
+          },
+          "oracle": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 26,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 1854
+            },
+            "passed": 4,
+            "requests": 89,
+            "results": {
+              "passed": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 4
+          }
+        },
+        "C": {
+          "native": {
+            "completed": 2,
+            "events": {
+              "hidden_pass": 10,
+              "leaf_fail": 2,
+              "parent_fail": 2,
+              "public_pass": 936
+            },
+            "passed": 0,
+            "requests": 10,
+            "results": {
+              "empty_submission": 2
+            },
+            "scheduled": 2,
+            "valid_nonempty": 0
+          },
+          "oracle": {
+            "completed": 2,
+            "events": {
+              "hidden_pass": 14,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 936
+            },
+            "passed": 2,
+            "requests": 34,
+            "results": {
+              "passed": 2
+            },
+            "scheduled": 2,
+            "valid_nonempty": 2
+          }
+        }
+      },
+      "pairs": {
+        "both_pass": 6,
+        "incomparable": 2
+      },
+      "secondary": {},
+      "two_repeat_pattern": {}
+    },
+    "supplement": {
+      "arms": {
+        "native": {
+          "completed": 7,
+          "events": {
+            "hidden_pass": 2,
+            "leaf_fail": 0,
+            "parent_fail": 0,
+            "public_pass": 116
+          },
+          "passed": 1,
+          "requests": 135,
+          "results": {
+            "passed": 1,
+            "patch_rejected": 6
+          },
+          "scheduled": 7,
+          "valid_nonempty": 1
+        },
+        "oracle": {
+          "completed": 8,
+          "events": {
+            "hidden_pass": 4,
+            "leaf_fail": 0,
+            "parent_fail": 0,
+            "public_pass": 232
+          },
+          "passed": 2,
+          "requests": 178,
+          "results": {
+            "passed": 2,
+            "patch_rejected": 6
+          },
+          "scheduled": 8,
+          "valid_nonempty": 2
+        }
+      },
+      "both_arms_scheduled": 7,
+      "causes": {
+        "also_edited_test": 12
+      },
+      "comparable_pairs": 1,
+      "full_design_gate": null,
+      "layers": {
+        "B": {
+          "native": {
+            "completed": 3,
+            "events": {
+              "hidden_pass": 2,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 116
+            },
+            "passed": 1,
+            "requests": 62,
+            "results": {
+              "passed": 1,
+              "patch_rejected": 2
+            },
+            "scheduled": 3,
+            "valid_nonempty": 1
+          },
+          "oracle": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 4,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 232
+            },
+            "passed": 2,
+            "requests": 89,
+            "results": {
+              "passed": 2,
+              "patch_rejected": 2
+            },
+            "scheduled": 4,
+            "valid_nonempty": 2
+          }
+        },
+        "C": {
+          "native": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 0,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 0
+            },
+            "passed": 0,
+            "requests": 73,
+            "results": {
+              "patch_rejected": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 0
+          },
+          "oracle": {
+            "completed": 4,
+            "events": {
+              "hidden_pass": 0,
+              "leaf_fail": 0,
+              "parent_fail": 0,
+              "public_pass": 0
+            },
+            "passed": 0,
+            "requests": 89,
+            "results": {
+              "patch_rejected": 4
+            },
+            "scheduled": 4,
+            "valid_nonempty": 0
+          }
+        }
+      },
+      "pairs": {
+        "both_pass": 1,
+        "incomparable": 6,
+        "unpaired": 1
+      },
+      "secondary": {},
+      "two_repeat_pattern": {}
+    }
+  },
+  "final_probe_resumed": 2,
+  "offline_fixture": {
+    "adjudications": 6,
+    "cross_version_object_checks": 4,
+    "isolation_mock_calls": 28,
+    "ledger_rows": 60,
+    "negative": 6,
+    "positions": {
+      "formal": 16,
+      "preflight": 4
+    },
+    "positive": 8
+  },
+  "selection": {
+    "formal_n": null,
+    "real_requests": 0,
+    "retained": 6,
+    "reviewed": 8,
+    "supplement_checked": 4312,
+    "supplement_ranked": 406,
+    "technical_go_runs": 42
+  }
+}

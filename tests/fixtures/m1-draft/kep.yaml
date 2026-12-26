@@ -1,0 +1,13 @@
+title: Synthetic Draft Policy for Job Pod Preemption Retries
+kep-number: 9901
+authors:
+  - "@strata-synthetic"
+owning-sig: sig-apps
+status: provisional
+creation-date: 2025-06-01
+stage: alpha
+latest-milestone: "v1.37"
+milestone:
+  alpha: "v1.37"
+see-also:
+  - "/keps/sig-apps/3329-retriable-and-non-retriable-failures"
